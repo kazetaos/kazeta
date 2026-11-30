@@ -36,13 +36,35 @@ pub fn runtime_dir() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
 }
 
-fn cart_exec_file() -> PathBuf {
-    runtime_dir().join("kazeta-cart-exec")
+/// Per-user directory for files the runtime's run script reads, which may run inside a container
+/// (umu's pressure-vessel) that shares the host's /tmp but not XDG_RUNTIME_DIR. Created private to
+/// the user, and only used if it is a directory of the user's own that no one else can access,
+/// as anyone can create it first in /tmp
+fn cart_files_dir() -> io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let uid = unsafe { libc::getuid() };
+    let dir = PathBuf::from(format!("/tmp/kazeta-{}", uid));
+    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&dir) {
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            return Err(e);
+        }
+    }
+    let meta = fs::symlink_metadata(&dir)?;
+    if !meta.file_type().is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+            format!("{} is not a private directory of this user", dir.display())));
+    }
+    Ok(dir)
+}
+
+/// The cart's Exec command, for the runtime to run
+fn cart_exec_file(dir: &Path) -> PathBuf {
+    dir.join("kazeta-cart-exec")
 }
 
 /// The cart's `Env` lines (`NAME=value`), one per line, for the runtime to export
-fn cart_env_file() -> PathBuf {
-    runtime_dir().join("kazeta-cart-env")
+fn cart_env_file(dir: &Path) -> PathBuf {
+    dir.join("kazeta-cart-env")
 }
 
 /// Written by the bios UI with the carts to launch, one path per line: the base cart, then its
@@ -687,14 +709,21 @@ fn run_cart(carts: Vec<PathBuf>, base_dir: &Path, session: &mut Option<Session>,
     // directory Exec runs from, relative to the cart root; the runtime changes to it
     let cart_path_dir = attr("Path");
     let cart_gsopts = gamescope_options(&resolution_gamescope_args(), base, game, &overrides, &dlc);
-    let cart_exec_file = cart_exec_file();
+    let cart_files_dir = match cart_files_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("Not starting {}: no directory for the files the runtime reads: {}", base.info.display(), e);
+            return 1;
+        }
+    };
+    let cart_exec_file = cart_exec_file(&cart_files_dir);
     let _ = fs::write(&cart_exec_file, format!("{}\n", cart_exec));
     // environment variables the runtime sets for the game (Linux) or for Proton (Windows), not gamescope
     let cart_env = match save::get_attributes(&game.info, "Env").unwrap_or_default() {
         env if env.is_empty() => save::get_attributes(&base.info, "Env").unwrap_or_default(),
         env => env,
     };
-    let cart_env_file = cart_env_file();
+    let cart_env_file = cart_env_file(&cart_files_dir);
     let _ = fs::remove_file(&cart_env_file);
     let cart_env_file = if cart_env.is_empty() {
         None
