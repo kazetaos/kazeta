@@ -126,4 +126,9 @@ postinstallhook() {
 		gpg-agent-extra@etc-pacman.d-gnupg.socket \
 		gpg-agent-ssh@etc-pacman.d-gnupg.socket \
 		keyboxd@etc-pacman.d-gnupg.socket
+
+	# greetd is ordered after plymouth-quit-wait, which waits for plymouth to
+	# exit. Our greetd drop-in conflicts with plymouth-quit and quits plymouth
+	# itself when it starts, so the wait would never end and boot would hang.
+	systemctl mask plymouth-quit-wait.service
 }
