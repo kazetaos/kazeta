@@ -114,4 +114,16 @@ postinstallhook() {
 	# Create system users and avoid failure at runtime due to read-only file system
 	systemd-sysusers
 	systemctl mask systemd-sysusers.service
+
+	# The root file system is read-only, so these fail at boot. The linker
+	# cache is already built by pacman's hook, and pacman's keyring sockets
+	# can't be created in /etc/pacman.d/gnupg.
+	systemctl mask ldconfig.service
+	systemctl mask \
+		dirmngr@etc-pacman.d-gnupg.socket \
+		gpg-agent@etc-pacman.d-gnupg.socket \
+		gpg-agent-browser@etc-pacman.d-gnupg.socket \
+		gpg-agent-extra@etc-pacman.d-gnupg.socket \
+		gpg-agent-ssh@etc-pacman.d-gnupg.socket \
+		keyboxd@etc-pacman.d-gnupg.socket
 }
