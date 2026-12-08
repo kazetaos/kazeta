@@ -9,7 +9,11 @@
 // - the opened files are handed to the kernel as /proc/self/fd paths, so a path cannot be swapped
 //   for another between being checked and being mounted
 // - everything is mounted nosuid,nodev, so an image cannot bring setuid files or device nodes along
-// - it never deletes anything: overlayfs clears out its own work directory on mount
+// - the only thing it deletes is what is inside the overlay's work directory, which must be the
+//   user's own, so each overlay starts from an empty one: overlayfs only clears out work/ in it
+//   and keeps index/, which ties it to the save data and cart it was last mounted with, so the
+//   next cart's mount would fail with a stale file handle. It goes through the opened directory
+//   one entry at a time, without following links or crossing into other file systems
 //
 // The overlay is still mounted by root, so metacopy works and files are copied up the same way as
 // before. Images are EROFS, mounted straight from the file, which needs kernel 6.12 or later
@@ -185,6 +189,7 @@ fn helper(args: &[String]) -> io::Result<()> {
         }
         // DLC directories after the runtime, bottom to top
         ["mount-cart", lower, upper, work, runtime, dlc @ ..] if dlc.len() <= MAX_DLC => {
+            let work_path = *work;
             let (lower, upper, work, runtime, dlc) = user.as_user(|| {
                 Ok((
                     open_dir(Path::new(lower), None)?,
@@ -194,6 +199,7 @@ fn helper(args: &[String]) -> io::Result<()> {
                     dlc.iter().map(|dir| open_dir(Path::new(dir), None)).collect::<io::Result<Vec<_>>>()?,
                 ))
             })?;
+            clear_dir(&work).map_err(|e| io::Error::new(e.kind(), format!("failed to empty {}: {}", work_path, e)))?;
             let runtime_dir = prepare_mount_point(uid, Slot::Runtime)?;
             let target = prepare_mount_point(uid, Slot::Cart)?;
             mount_image(&runtime, &runtime_dir)?;
@@ -351,20 +357,81 @@ fn prepare_mount_point(uid: u32, slot: Slot) -> io::Result<PathBuf> {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
+        // anything left mounted on the slot comes off before the slot is looked at, as looking at
+        // it would look at the mount instead, which fails once its files are gone (a stale file
+        // handle); the parent was checked to be root's, so nothing else can have put the slot there
+        if dir == target.as_path() {
+            // stacked mounts come off one at a time
+            let path = cstring(&target)?;
+            for _ in 0..8 {
+                if unsafe { libc::umount2(path.as_ptr(), libc::MNT_DETACH | libc::UMOUNT_NOFOLLOW) } != 0 {
+                    break;
+                }
+            }
+        }
         let metadata = fs::symlink_metadata(dir)?;
         // only root can write to /run, so these are ours, unless something else claimed the name
         if !metadata.is_dir() || metadata.uid() != 0 {
             return Err(error(&format!("{} is not a directory owned by root", dir.display())));
         }
     }
-    // stacked mounts come off one at a time
-    for _ in 0..8 {
-        let path = cstring(&target)?;
-        if unsafe { libc::umount2(path.as_ptr(), libc::MNT_DETACH | libc::UMOUNT_NOFOLLOW) } != 0 {
-            break;
-        }
-    }
     Ok(target)
+}
+
+/// Delete everything inside `dir`, as root. Each entry is looked at, opened and deleted relative to
+/// its opened directory, never through a path, symlinks are deleted rather than followed, and
+/// nothing on another file system is touched, so swapping things around in the user's directory
+/// meanwhile cannot lead anywhere else.
+fn clear_dir(dir: &File) -> io::Result<()> {
+    let dev = dir.metadata()?.dev();
+    clear_dir_at(dir, dev, 0)
+}
+
+fn clear_dir_at(dir: &File, dev: u64, depth: usize) -> io::Result<()> {
+    // overlayfs keeps it shallow; anything deeper was not put there by it
+    if depth > 32 {
+        return Err(error("too deeply nested"));
+    }
+    // the magic link resolves to the opened directory itself
+    let names: Vec<CString> = fs::read_dir(fd_path(dir))?
+        .map(|entry| entry.map(|entry| CString::new(entry.file_name().as_bytes()).unwrap()))
+        .collect::<io::Result<_>>()?;
+    let ignore_gone = |result: io::Result<()>| match result {
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(()),
+        result => result,
+    };
+    for name in names {
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if let Err(e) = check(unsafe { libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }) {
+            ignore_gone(Err(e))?;
+            continue;
+        }
+        if st.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            ignore_gone(check(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) }))?;
+            continue;
+        }
+        // a mount point shows the mounted file system's device
+        if st.st_dev != dev {
+            return Err(error(&format!("{} is on another file system", name.to_string_lossy())));
+        }
+        let fd = unsafe {
+            libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        };
+        if fd < 0 {
+            ignore_gone(Err(io::Error::last_os_error()))?;
+            continue;
+        }
+        let sub = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+        let opened = sub.metadata()?;
+        // still the directory looked at above, not something swapped in since
+        if opened.dev() != dev || opened.ino() != st.st_ino as u64 {
+            return Err(error(&format!("{} changed while being deleted", name.to_string_lossy())));
+        }
+        clear_dir_at(&sub, dev, depth + 1)?;
+        drop(sub);
+        ignore_gone(check(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) }))?;
+    }
+    Ok(())
 }
 
 fn mount(source: &str, target: &Path, fstype: &str, flags: libc::c_ulong, data: Option<&str>) -> io::Result<()> {
@@ -416,5 +483,24 @@ mod tests {
         assert_eq!(Slot::from_name("dlc01"), None);
         assert_eq!(Slot::from_name("dlc+1"), None);
         assert_eq!(Slot::from_name("dlc"), None);
+    }
+
+    #[test]
+    fn clear_dir_empties_without_following_links() {
+        let base = std::env::temp_dir().join(format!("kazeta-clear-dir-{}", std::process::id()));
+        let work = base.join("work");
+        let outside = base.join("outside");
+        fs::create_dir_all(work.join("index/a/b")).unwrap();
+        fs::create_dir_all(work.join("work")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(work.join("index/a/b/file"), "x").unwrap();
+        fs::write(outside.join("keep"), "x").unwrap();
+        std::os::unix::fs::symlink(&outside, work.join("index/link")).unwrap();
+
+        clear_dir(&File::open(&work).unwrap()).unwrap();
+
+        assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
+        assert!(outside.join("keep").exists());
+        fs::remove_dir_all(&base).unwrap();
     }
 }
