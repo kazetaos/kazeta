@@ -1588,7 +1588,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
     // minimum time the logo is shown at startup before an inserted cart is started
     const LOGO_MIN_DISPLAY_DURATION: f64 = 3.0;
     // time on the launcher screen before prompting for a cart, and the prompt's blink period
-    const INSERT_CART_PROMPT_DELAY: f64 = 5.0;
+    const INSERT_CART_PROMPT_DELAY: f64 = 20.0;
     const INSERT_CART_BLINK_PERIOD: f64 = 1.0;
     // after this long without input the logo starts bouncing around the screen
     const LOGO_BOUNCE_IDLE_DELAY: f64 = 60.0;
