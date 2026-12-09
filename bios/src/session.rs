@@ -23,7 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt, PropMode, Window};
+use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt, MapState, PropMode, Window, WindowClass};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -361,9 +361,10 @@ impl Session {
     pub fn hand_off(&self, bios: RunningBios, options: RuntimeOptions) -> Handoff {
         let done = Arc::new(AtomicBool::new(false));
         let control = self.control();
+        let game_display = self.game_display.clone();
         let thread = {
             let done = done.clone();
-            thread::spawn(move || hand_off(control, bios, options, &done))
+            thread::spawn(move || hand_off(control, &game_display, bios, options, &done))
         };
         Handoff { done, thread: Some(thread) }
     }
@@ -415,10 +416,11 @@ impl Drop for Handoff {
     }
 }
 
-fn hand_off(control: Option<Control>, bios: RunningBios, options: RuntimeOptions, done: &AtomicBool) {
+fn hand_off(control: Option<Control>, game_display: &str, bios: RunningBios, options: RuntimeOptions, done: &AtomicBool) {
     let Some(control) = control else {
         return;
     };
+    let game = Control::connect(game_display);
     let bios_pid = bios.0.id();
 
     // the bios window is told apart by its process, as both Xwayland servers hand out the same window ids
@@ -433,6 +435,14 @@ fn hand_off(control: Option<Control>, bios: RunningBios, options: RuntimeOptions
     while !done.load(Ordering::Relaxed) {
         if let Some(window) = control.focusable_windows().into_iter().find(|w| w.pid != bios_pid) {
             eprintln!("Game window {:#x} of process {} showed up", window.window, window.pid);
+            break;
+        }
+        // gamescope leaves some windows it shows out of its focusable windows: override-redirect
+        // windows, and windows that skip the taskbar and pager without being fullscreen. A game
+        // whose only window is one of those would never be seen above, and would play behind the
+        // bios, so the games' Xwayland server is looked at too
+        if let Some(window) = game.as_ref().and_then(Control::shown_window) {
+            eprintln!("Game window {:#x} showed up", window);
             break;
         }
         thread::sleep(WINDOW_POLL_INTERVAL);
@@ -552,6 +562,24 @@ impl Control {
 
     fn get_cardinal(&self, name: &str) -> Option<u32> {
         self.get_cardinals(name).first().copied()
+    }
+
+    /// A window of this Xwayland server that is on screen: mapped, drawn into and bigger than the
+    /// 1x1 windows gamescope ignores. gamescope does not reparent windows, so those of clients are
+    /// the root window's children
+    fn shown_window(&self) -> Option<Window> {
+        let tree = self.conn.query_tree(self.root).ok()?.reply().ok()?;
+        tree.children.into_iter().find(|&window| {
+            let shown = || {
+                let attributes = self.conn.get_window_attributes(window).ok()?.reply().ok()?;
+                if attributes.map_state != MapState::VIEWABLE || attributes.class != WindowClass::INPUT_OUTPUT {
+                    return Some(false);
+                }
+                let geometry = self.conn.get_geometry(window).ok()?.reply().ok()?;
+                Some(geometry.width > 1 || geometry.height > 1)
+            };
+            shown().unwrap_or(false)
+        })
     }
 
     /// Windows of all Xwayland servers that gamescope could show
