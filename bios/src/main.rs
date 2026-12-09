@@ -1592,7 +1592,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
     const INSERT_CART_BLINK_PERIOD: f64 = 1.0;
     // after this long without input the logo starts bouncing around the screen
     const LOGO_BOUNCE_IDLE_DELAY: f64 = 60.0;
-    const LOGO_BOUNCE_SPEED: f32 = 80.0; // pixels per second on each axis
+    const LOGO_BOUNCE_SPEED: f32 = 60.0; // pixels per second on each axis
     let logo_center_y = ((SCREEN_HEIGHT as f32 - logo.height()) / 2.0).round();
     let mut logo_alpha: f32 = 0.0;
     // seconds into the transition: 0.0 shows only the centered logo, the end the full main menu
