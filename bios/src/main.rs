@@ -1259,7 +1259,6 @@ fn render_dialog(
         draw_panel_filled(DIALOG_X, DIALOG_Y, DIALOG_WIDTH, height, DIALOG_COLOR, 1.0);
 
         // header: icon, name and details, then a divider
-        draw_rounded_rect(DIALOG_X + DIALOG_ICON_INSET - 2.0, DIALOG_Y + DIALOG_ICON_INSET - 2.0, TILE_SIZE + 4.0, TILE_SIZE + 4.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 });
         if let Some(mem) = mem {
             let desc = mem.name.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| mem.id.clone());
             let playtime = get_game_playtime(mem, playtime_cache);
