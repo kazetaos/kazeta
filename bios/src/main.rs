@@ -1011,7 +1011,7 @@ fn render_data_view(
                 draw_rounded_rect(px - 2.0, py - 2.0, TILE_SIZE + 4.0, TILE_SIZE + 4.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 });
             } else {
                 // empty slots are only hinted at
-                draw_rounded_rect(px - 2.0, py - 2.0, TILE_SIZE + 4.0, TILE_SIZE + 4.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.22 });
+                draw_rounded_rect(px - 2.0, py - 2.0, TILE_SIZE + 4.0, TILE_SIZE + 4.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.3 });
                 draw_rounded_outline(px - 2.0, py - 2.0, TILE_SIZE + 4.0, TILE_SIZE + 4.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.06 });
             }
             if selected {
