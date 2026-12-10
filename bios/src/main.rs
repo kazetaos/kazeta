@@ -155,7 +155,9 @@ struct InsertedCart {
     icon: Option<Arc<Image>>,
 }
 
-const LOGO_X: f32 = (SCREEN_WIDTH as f32 - 166.0) / 2.0;
+/// The width of logo.png, to center it
+const LOGO_WIDTH: f32 = 172.0;
+const LOGO_X: f32 = (SCREEN_WIDTH as f32 - LOGO_WIDTH) / 2.0;
 const LOGO_MENU_Y: f32 = 30.0;
 /// The title of a screen shown under the logo, well below the logo, which ends around y 80
 const SCREEN_TITLE_Y: f32 = 128.0;
