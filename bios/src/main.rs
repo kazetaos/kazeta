@@ -28,8 +28,9 @@ const FONT_SIZE: u16 = 16;
 const GRID_OFFSET: f32 = 52.0;
 const GRID_WIDTH: usize = 13;
 const GRID_HEIGHT: usize = 5;
-// dims the background behind menus, towards indigo so warm colors do not turn muddy
-const UI_BG_COLOR: Color = Color {r: 0.04, g: 0.02, b: 0.10, a: 0.5 };
+// dims the background a little behind menus, towards indigo so warm colors do not turn muddy; the menus
+// sit in their own dark panels, so the background can stay vivid
+const UI_BG_COLOR: Color = Color {r: 0.04, g: 0.02, b: 0.10, a: 0.3 };
 // how far the cursor reaches around a grid slot or storage button
 const TILE_CURSOR_MARGIN: f32 = 5.0;
 

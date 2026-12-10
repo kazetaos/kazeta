@@ -1,4 +1,4 @@
-//! The animated menu background, drawn by a shader: a pastel rainbow, like the logo's outline,
+//! The animated menu background, drawn by a shader: a vivid rainbow, like the logo's outline,
 //! drifting slowly across the screen, with a grid of pixel dots that a ripple of light passes over.
 //! Colors are dithered to a few levels per channel, for a retro look without banding.
 
@@ -26,7 +26,7 @@ uniform vec2 dot_offset;
 
 // keep in step with palette() in background.rs
 vec3 palette(float t) {
-    return 0.72 + 0.24 * cos(6.28318 * (t + vec3(0.0, 0.33, 0.67)));
+    return PALETTE_BASE + PALETTE_SWING * cos(6.28318 * (t + vec3(0.0, 0.33, 0.67)));
 }
 
 // 4x4 ordered dither threshold in [0, 1); the coordinates are reduced first, as squaring
@@ -77,7 +77,11 @@ void main() {
 /// How far through the rainbow the background moves per second
 const HUE_SPEED: f32 = 0.012;
 /// How much of the rainbow fits across the screen
-const HUE_SPAN: f32 = 0.14;
+const HUE_SPAN: f32 = 0.2;
+/// Each color channel swings by `PALETTE_SWING` around `PALETTE_BASE`: the wider the swing, the more
+/// saturated the colors
+const PALETTE_BASE: f32 = 0.6;
+const PALETTE_SWING: f32 = 0.38;
 /// Distance between the dots of the grid and the size of each dot, in pixels
 const DOT_SPACING: f32 = 16.0;
 const DOT_SIZE: f32 = 2.0;
@@ -93,6 +97,8 @@ impl Background {
         let fragment = FRAGMENT
             .replace("HUE_SPEED", &format!("{:.4}", HUE_SPEED))
             .replace("HUE_SPAN", &format!("{:.4}", HUE_SPAN))
+            .replace("PALETTE_BASE", &format!("{:.4}", PALETTE_BASE))
+            .replace("PALETTE_SWING", &format!("{:.4}", PALETTE_SWING))
             .replace("DOT_SPACING", &format!("{:.1}", DOT_SPACING))
             .replace("DOT_SIZE", &format!("{:.1}", DOT_SIZE));
         let material = load_material(
@@ -137,6 +143,6 @@ impl Background {
 }
 
 fn palette(t: f32) -> Color {
-    let channel = |offset: f32| 0.72 + 0.24 * (std::f32::consts::TAU * (t + offset)).cos();
+    let channel = |offset: f32| PALETTE_BASE + PALETTE_SWING * (std::f32::consts::TAU * (t + offset)).cos();
     Color::new(channel(0.0), channel(0.33), channel(0.67), 1.0)
 }
