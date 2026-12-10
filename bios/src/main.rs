@@ -24,7 +24,8 @@ const SCREEN_WIDTH: i32 = 640;
 const SCREEN_HEIGHT: i32 = 360;
 const TILE_SIZE: f32 = 32.0;
 const PADDING: f32 = 16.0;
-const FONT_SIZE: u16 = 16;
+/// Press Start 2P is drawn on an 8 pixel grid, so it is only sharp at multiples of 8
+const FONT_SIZE: u16 = 8;
 const GRID_OFFSET: f32 = 52.0;
 const GRID_WIDTH: usize = 13;
 const GRID_HEIGHT: usize = 5;
@@ -1620,7 +1621,8 @@ fn main() {
 async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
     let mut dialogs: Vec<Dialog> = Vec::new();
     let mut dialog_state = DialogState::None;
-    let font = load_ttf_font_from_bytes(include_bytes!("../november.ttf")).unwrap();
+    let mut font = load_ttf_font_from_bytes(include_bytes!("../PressStart2P-Regular.ttf")).unwrap();
+    font.set_filter(FilterMode::Nearest);
     let background = background::Background::new();
     let logo = Texture2D::from_file_with_format(include_bytes!("../logo.png"), Some(ImageFormat::Png));
     let placeholder = Texture2D::from_file_with_format(include_bytes!("../placeholder.png"), Some(ImageFormat::Png));
