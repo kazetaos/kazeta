@@ -62,7 +62,13 @@ void main() {
     vec2 origin = resolution * vec2(0.15, 1.1);
     // scaled before measuring, the squared distance in pixels overflows half precision floats
     float ripple = 0.5 + 0.5 * sin(length((p - origin) * 0.045) - t * 1.4);
-    col = mix(col, vec3(1.0), dots * (0.15 + 0.45 * ripple * ripple));
+    // dots temporarily disabled
+    // col = mix(col, vec3(1.0), dots * (0.1 + 0.7 * ripple * ripple));
+
+    // a dense grid of faint dark lines, fixed in place, deepened by the same ripple as the dots
+    vec2 grid_cell = mod(p, GRID_SPACING);
+    float lines = max(step(grid_cell.x, 0.5), step(grid_cell.y, 0.5));
+    col *= 1.0 - lines * mix(GRID_DARKEN_MIN, GRID_DARKEN_MAX, ripple * ripple);
 
     // darker towards the corners
     vec2 q = uv - 0.5;
@@ -85,6 +91,11 @@ const PALETTE_SWING: f32 = 0.38;
 /// Distance between the dots of the grid and the size of each dot, in pixels
 const DOT_SPACING: f32 = 16.0;
 const DOT_SIZE: f32 = 2.0;
+/// The grid of lines: the distance between them in pixels, and how much darker they make the colors
+/// between the crests of the ripple and at them
+const GRID_SPACING: f32 = 8.0;
+const GRID_DARKEN_MIN: f32 = 0.02;
+const GRID_DARKEN_MAX: f32 = 0.08;
 /// How fast the dot grid drifts, in pixels per second
 const DOT_VELOCITY: (f32, f32) = (-8.0, -4.0);
 
@@ -100,7 +111,10 @@ impl Background {
             .replace("PALETTE_BASE", &format!("{:.4}", PALETTE_BASE))
             .replace("PALETTE_SWING", &format!("{:.4}", PALETTE_SWING))
             .replace("DOT_SPACING", &format!("{:.1}", DOT_SPACING))
-            .replace("DOT_SIZE", &format!("{:.1}", DOT_SIZE));
+            .replace("DOT_SIZE", &format!("{:.1}", DOT_SIZE))
+            .replace("GRID_SPACING", &format!("{:.1}", GRID_SPACING))
+            .replace("GRID_DARKEN_MIN", &format!("{:.3}", GRID_DARKEN_MIN))
+            .replace("GRID_DARKEN_MAX", &format!("{:.3}", GRID_DARKEN_MAX));
         let material = load_material(
             ShaderSource::Glsl { vertex: VERTEX, fragment: &fragment },
             MaterialParams {
