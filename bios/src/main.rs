@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU16, Ordering, AtomicBool};
 use std::fs;
 use std::process;
 
+mod background;
 mod launcher;
 mod mount;
 mod power;
@@ -27,10 +28,10 @@ const FONT_SIZE: u16 = 16;
 const GRID_OFFSET: f32 = 52.0;
 const GRID_WIDTH: usize = 13;
 const GRID_HEIGHT: usize = 5;
-const UI_BG_COLOR: Color = Color {r: 0.0, g: 0.0, b: 0.0, a: 0.5 };
-const UI_BG_COLOR_DARK: Color = Color {r: 0.0, g: 0.0, b: 0.0, a: 0.3 };
-const UI_BG_COLOR_DIALOG: Color = Color {r: 0.0, g: 0.0, b: 0.0, a: 0.8 };
-const SELECTED_OFFSET: f32 = 5.0;
+// dims the background behind menus, towards indigo so warm colors do not turn muddy
+const UI_BG_COLOR: Color = Color {r: 0.04, g: 0.02, b: 0.10, a: 0.5 };
+// how far the cursor reaches around a grid slot or storage button
+const TILE_CURSOR_MARGIN: f32 = 5.0;
 
 struct SoundEffects {
     cursor_move: audio::Sound,
@@ -154,6 +155,8 @@ struct InsertedCart {
 
 const LOGO_X: f32 = (SCREEN_WIDTH as f32 - 166.0) / 2.0;
 const LOGO_MENU_Y: f32 = 30.0;
+/// The title of a screen shown under the logo, well below the logo, which ends around y 80
+const SCREEN_TITLE_Y: f32 = 128.0;
 // the logo moves up first, then the menu text fades in; reversed when leaving the menu
 const LOGO_MOVE_DURATION: f32 = 0.6;
 const MENU_FADE_DURATION: f32 = 0.3;
@@ -204,6 +207,9 @@ struct AnimationState {
     dialog_transition_progress: f32, // Progress of dialog transition (0.0 to 1.0)
     dialog_transition_start_pos: Vec2, // Starting position for icon transition
     dialog_transition_end_pos: Vec2, // Ending position for icon transition
+    accent: Color, // the background's current color, which tints the cursor
+    progress_shown: f32, // the progress bar's value as drawn, easing towards the real progress
+    progress_active: bool, // whether a progress bar was updated this frame
 }
 
 impl AnimationState {
@@ -223,7 +229,31 @@ impl AnimationState {
             dialog_transition_progress: 0.0,
             dialog_transition_start_pos: Vec2::ZERO,
             dialog_transition_end_pos: Vec2::ZERO,
+            accent: WHITE,
+            progress_shown: 0.0,
+            progress_active: false,
         }
+    }
+
+    /// Called once a frame before drawing: a progress bar that was not shown last frame starts from empty
+    fn update_progress(&mut self) {
+        if !self.progress_active {
+            self.progress_shown = 0.0;
+        }
+        self.progress_active = false;
+    }
+
+    /// Eases the progress bar towards `target` (0 to 1), so it glides between the coarse updates of a
+    /// copy or an install rather than jumping, and returns the value to draw
+    fn smooth_progress(&mut self, target: f32, delta_time: f32) -> f32 {
+        const RATE: f32 = 6.0; // closes most of the gap in about a third of a second
+        let target = target.clamp(0.0, 1.0);
+        self.progress_shown += (target - self.progress_shown) * (1.0 - (-delta_time * RATE).exp());
+        if (target - self.progress_shown).abs() < 0.0005 {
+            self.progress_shown = target;
+        }
+        self.progress_active = true;
+        self.progress_shown
     }
 
     fn calculate_shake_offset(&self, target: ShakeTarget) -> f32 {
@@ -270,11 +300,6 @@ impl AnimationState {
 
     fn trigger_transition(&mut self) {
         self.cursor_transition_time = Self::CURSOR_TRANSITION_DURATION;
-    }
-
-    fn get_cursor_color(&self) -> Color {
-        let c = (self.cursor_animation_time.sin() * 0.5 + 0.5).max(0.3);
-        Color { r: c, g: c, b: c, a: c }
     }
 
     fn get_cursor_scale(&self) -> f32 {
@@ -526,38 +551,219 @@ async fn load_memories(media: &StorageMedia, cache: &mut HashMap<String, Texture
     memories
 }
 
-fn text(ctx : &DrawContext, text : &str, x : f32, y: f32) {
-    text_with_alpha(ctx, text, x, y, 1.0);
-}
-
 fn text_with_alpha(ctx : &DrawContext, text : &str, x : f32, y: f32, alpha: f32) {
-    draw_text_ex(&text.to_uppercase(), x+1.0, y+1.0, TextParams {
+    text_colored(ctx, text, x, y, Color { a: alpha, ..WHITE });
+}
+
+// Shared look of the panels and selection cursor
+const PANEL_COLOR: Color = Color { r: 0.06, g: 0.06, b: 0.09, a: 0.78 };
+const PANEL_BORDER_COLOR: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.14 };
+const PANEL_SHADOW_COLOR: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.35 };
+const TEXT_DIM_COLOR: Color = Color { r: 0.62, g: 0.62, b: 0.68, a: 1.0 };
+const TEXT_DISABLED_COLOR: Color = Color { r: 0.38, g: 0.38, b: 0.42, a: 1.0 };
+const MENU_ROW_HEIGHT: f32 = 28.0;
+const MENU_PANEL_PADDING: f32 = 6.0;
+const MENU_MIN_WIDTH: f32 = 180.0;
+
+fn with_alpha(color: Color, alpha: f32) -> Color {
+    Color { a: color.a * alpha, ..color }
+}
+
+/// Text in any color, snapped to whole pixels so the pixel font stays crisp
+fn text_colored(ctx: &DrawContext, text: &str, x: f32, y: f32, color: Color) {
+    let text = text.to_uppercase();
+    let (x, y) = (x.round(), y.round());
+    draw_text_ex(&text, x + 1.0, y + 1.0, TextParams {
         font: Some(&ctx.font),
         font_size: FONT_SIZE,
-        color: Color {r:0.0, g:0.0, b:0.0, a:0.9 * alpha},
+        color: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.9 * color.a },
         ..Default::default()
     });
-    draw_text_ex(&text.to_uppercase(), x, y, TextParams {
+    draw_text_ex(&text, x, y, TextParams {
         font: Some(&ctx.font),
         font_size: FONT_SIZE,
-        color: Color { a: alpha, ..WHITE },
+        color,
         ..Default::default()
     });
 }
 
-fn text_disabled(ctx : &DrawContext, text : &str, x : f32, y: f32) {
-    draw_text_ex(&text.to_uppercase(), x+1.0, y+1.0, TextParams {
-        font: Some(&ctx.font),
-        font_size: FONT_SIZE,
-        color: Color {r:0.0, g:0.0, b:0.0, a:1.0},
-        ..Default::default()
-    });
-    draw_text_ex(&text.to_uppercase(), x, y, TextParams {
-        font: Some(&ctx.font),
-        font_size: FONT_SIZE,
-        color: Color {r:0.4, g:0.4, b:0.4, a:1.0},
-        ..Default::default()
-    });
+fn text_width(ctx: &DrawContext, text: &str) -> f32 {
+    measure_text(&text.to_uppercase(), Some(&ctx.font), FONT_SIZE, 1.0).width
+}
+
+/// Baseline that vertically centers a line of text in a box starting at `top`
+fn text_baseline(ctx: &DrawContext, top: f32, height: f32) -> f32 {
+    let cap = measure_text("A", Some(&ctx.font), FONT_SIZE, 1.0).offset_y;
+    (top + (height + cap) / 2.0).round()
+}
+
+fn text_centered(ctx: &DrawContext, text: &str, y: f32, color: Color) {
+    text_colored(ctx, text, (SCREEN_WIDTH as f32 - text_width(ctx, text)) / 2.0, y, color);
+}
+
+/// A filled rectangle with its corners cut by a pixel step, so it looks rounded at low resolution
+fn draw_rounded_rect(x: f32, y: f32, w: f32, h: f32, color: Color) {
+    let (x, y, w, h) = (x.round(), y.round(), w.round(), h.round());
+    draw_rectangle(x + 2.0, y, w - 4.0, 1.0, color);
+    draw_rectangle(x + 1.0, y + 1.0, w - 2.0, 1.0, color);
+    draw_rectangle(x, y + 2.0, w, h - 4.0, color);
+    draw_rectangle(x + 1.0, y + h - 2.0, w - 2.0, 1.0, color);
+    draw_rectangle(x + 2.0, y + h - 1.0, w - 4.0, 1.0, color);
+}
+
+/// A one pixel outline matching `draw_rounded_rect`
+fn draw_rounded_outline(x: f32, y: f32, w: f32, h: f32, color: Color) {
+    let (x, y, w, h) = (x.round(), y.round(), w.round(), h.round());
+    draw_rectangle(x + 2.0, y, w - 4.0, 1.0, color);
+    draw_rectangle(x + 2.0, y + h - 1.0, w - 4.0, 1.0, color);
+    draw_rectangle(x, y + 2.0, 1.0, h - 4.0, color);
+    draw_rectangle(x + w - 1.0, y + 2.0, 1.0, h - 4.0, color);
+    for (cx, cy) in [(x + 1.0, y + 1.0), (x + w - 2.0, y + 1.0), (x + 1.0, y + h - 2.0), (x + w - 2.0, y + h - 2.0)] {
+        draw_rectangle(cx, cy, 1.0, 1.0, color);
+    }
+}
+
+/// A dark translucent panel with a faint border and a drop shadow
+fn draw_panel(x: f32, y: f32, w: f32, h: f32, alpha: f32) {
+    draw_panel_filled(x, y, w, h, PANEL_COLOR, alpha);
+}
+
+/// A panel like `draw_panel` with its own fill
+fn draw_panel_filled(x: f32, y: f32, w: f32, h: f32, fill: Color, alpha: f32) {
+    draw_rounded_rect(x + 2.0, y + 2.0, w, h, with_alpha(PANEL_SHADOW_COLOR, alpha));
+    draw_rounded_rect(x, y, w, h, with_alpha(fill, alpha));
+    draw_rounded_outline(x, y, w, h, with_alpha(PANEL_BORDER_COLOR, alpha));
+}
+
+/// The selection cursor: a bar tinted with the background's current color and a pulsing white border,
+/// popping out a little when the selection moves
+fn draw_cursor(x: f32, y: f32, w: f32, h: f32, animation_state: &AnimationState, alpha: f32) {
+    draw_cursor_scaled(x, y, w, h, animation_state.get_cursor_scale(), animation_state, alpha);
+}
+
+/// The selection cursor at a given pop-out scale, 1.0 being at rest
+fn draw_cursor_scaled(x: f32, y: f32, w: f32, h: f32, scale: f32, animation_state: &AnimationState, alpha: f32) {
+    let grow_x = ((w * scale - w) / 2.0).min(6.0);
+    let grow_y = ((h * scale - h) / 2.0).min(4.0);
+    let (x, y, w, h) = (x - grow_x, y - grow_y, w + grow_x * 2.0, h + grow_y * 2.0);
+    let pulse = animation_state.cursor_animation_time.sin() * 0.5 + 0.5;
+    let accent = animation_state.accent;
+    draw_rounded_rect(x, y, w, h, Color { a: (0.5 + 0.12 * pulse) * alpha, ..accent });
+    let border = Color { a: (0.7 + 0.3 * pulse) * alpha, ..WHITE };
+    draw_rounded_ring(x, y, w, h, border);
+}
+
+/// A two pixel border following the stepped corners of `draw_rounded_rect`, drawn in pieces that
+/// do not overlap so a translucent color stays even
+fn draw_rounded_ring(x: f32, y: f32, w: f32, h: f32, color: Color) {
+    let (x, y, w, h) = (x.round(), y.round(), w.round(), h.round());
+    // top and bottom, each a row inset by the corner step and a full row below or above it
+    draw_rectangle(x + 2.0, y, w - 4.0, 1.0, color);
+    draw_rectangle(x + 1.0, y + 1.0, w - 2.0, 1.0, color);
+    draw_rectangle(x + 1.0, y + h - 2.0, w - 2.0, 1.0, color);
+    draw_rectangle(x + 2.0, y + h - 1.0, w - 4.0, 1.0, color);
+    // the sides between them
+    draw_rectangle(x, y + 2.0, 2.0, h - 4.0, color);
+    draw_rectangle(x + w - 2.0, y + 2.0, 2.0, h - 4.0, color);
+}
+
+/// A screen title underlined in the accent color, the line as wide as the title but never shorter than 48
+/// pixels, so it reads as a divider between the title and what follows
+fn draw_title(ctx: &DrawContext, title: &str, y: f32, animation_state: &AnimationState, alpha: f32) {
+    text_centered(ctx, title, y, with_alpha(WHITE, alpha));
+    let w = text_width(ctx, title).max(48.0).round();
+    draw_rectangle(((SCREEN_WIDTH as f32 - w) / 2.0).round(), y + 6.0, w, 2.0, Color { a: alpha, ..animation_state.accent });
+}
+
+struct MenuItem<'a> {
+    label: &'a str,
+    disabled: bool,
+    /// marked with a dot, like the setting currently in use
+    active: bool,
+}
+
+impl<'a> MenuItem<'a> {
+    fn new(label: &'a str) -> Self {
+        MenuItem { label, disabled: false, active: false }
+    }
+}
+
+/// A vertical menu in a panel centered on the screen, starting at `top`. At most `visible` items are
+/// shown, scrolled so the selection stays visible. `shake` moves the selected item sideways.
+fn draw_menu(
+    ctx: &DrawContext,
+    items: &[MenuItem],
+    selected: usize,
+    top: f32,
+    visible: usize,
+    animation_state: &AnimationState,
+    shake: f32,
+    alpha: f32,
+    framed: bool,
+) {
+    const MARK_SPACE: f32 = 14.0;
+    if items.is_empty() || alpha <= 0.0 {
+        return;
+    }
+    let max_label = SCREEN_WIDTH as f32 - 6.0 * PADDING;
+    let labels: Vec<String> = items.iter().map(|item| fit_text(ctx, item.label, max_label)).collect();
+    let has_marks = items.iter().any(|item| item.active);
+    let widest = labels.iter().map(|label| text_width(ctx, label)).fold(0.0, f32::max);
+    let width = (widest + 48.0 + if has_marks { MARK_SPACE * 2.0 } else { 0.0 }).max(MENU_MIN_WIDTH).round();
+    let x = ((SCREEN_WIDTH as f32 - width) / 2.0).round();
+    let shown = visible.min(items.len());
+    let first = selected.saturating_sub(shown - 1).min(items.len() - shown);
+    let height = shown as f32 * MENU_ROW_HEIGHT + MENU_PANEL_PADDING * 2.0;
+
+    if framed {
+        draw_panel(x, top, width, height, alpha);
+    }
+
+    for (row, i) in (first..first + shown).enumerate() {
+        let item = &items[i];
+        let row_y = top + MENU_PANEL_PADDING + row as f32 * MENU_ROW_HEIGHT;
+        let offset = if i == selected { shake } else { 0.0 };
+        if i == selected {
+            draw_cursor(x + MENU_PANEL_PADDING + offset, row_y, width - MENU_PANEL_PADDING * 2.0, MENU_ROW_HEIGHT, animation_state, alpha);
+        }
+        let color = if item.disabled { TEXT_DISABLED_COLOR } else { WHITE };
+        let label_x = (SCREEN_WIDTH as f32 - text_width(ctx, &labels[i])) / 2.0 + offset;
+        let baseline = text_baseline(ctx, row_y, MENU_ROW_HEIGHT);
+        text_colored(ctx, &labels[i], label_x, baseline, with_alpha(color, alpha));
+        if item.active {
+            let size = 6.0;
+            let mark_x = (x + MENU_PANEL_PADDING + 10.0 + offset).round();
+            let mark_y = (row_y + (MENU_ROW_HEIGHT - size) / 2.0).round();
+            draw_rectangle(mark_x + 1.0, mark_y + 1.0, size, size, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.9 * alpha });
+            draw_rectangle(mark_x, mark_y, size, size, Color { a: alpha, ..WHITE });
+        }
+    }
+
+    // arrows above and below the panel when it scrolls
+    draw_scroll_arrows(top, top + height, first > 0, first + shown < items.len(), animation_state, alpha);
+}
+
+/// Megabytes as a short human readable size
+/// What a storage medium is called on screen
+fn media_label(id: &str) -> String {
+    if id == "internal" { "INTERNAL STORAGE".to_string() } else { id.to_string() }
+}
+
+fn format_size(mb: f32) -> String {
+    if mb >= 1024.0 {
+        format!("{:.1} GB", mb / 1024.0)
+    } else {
+        format!("{:.1} MB", mb)
+    }
+}
+
+/// Hours as a short play time
+fn format_playtime(hours: f32) -> String {
+    if hours < 1.0 {
+        format!("{} MIN", (hours * 60.0).round() as u32)
+    } else {
+        format!("{:.1} H", hours)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -671,6 +877,21 @@ fn get_memory_index(selected_memory: usize, scroll_offset: usize) -> usize {
     selected_memory + GRID_WIDTH * scroll_offset
 }
 
+// the save data options open in a card in the middle of the screen, with the game's icon in its header
+const DIALOG_X: f32 = 110.0;
+const DIALOG_Y: f32 = 52.0;
+const DIALOG_WIDTH: f32 = SCREEN_WIDTH as f32 - DIALOG_X * 2.0;
+const DIALOG_ICON_INSET: f32 = 14.0;
+const DIALOG_HEADER_HEIGHT: f32 = 60.0;
+// the details of the selected save at the bottom of the save data screen
+const FOOTER_Y: f32 = 306.0;
+const FOOTER_HEIGHT: f32 = 40.0;
+const DIALOG_DIM_COLOR: Color = Color { r: 0.02, g: 0.01, b: 0.05, a: 0.75 };
+// the card is nearly opaque so the grid and background do not show through it
+const DIALOG_COLOR: Color = Color { r: 0.07, g: 0.07, b: 0.10, a: 0.97 };
+/// The storage switch buttons, opaque like the game icons so the cursor behind them does not tint them
+const STORAGE_BUTTON_COLOR: Color = Color { r: 0.07, g: 0.07, b: 0.10, a: 1.0 };
+
 fn calculate_icon_transition_positions(selected_memory: usize) -> (Vec2, Vec2) {
     let xp = (selected_memory % GRID_WIDTH) as f32;
     let yp = (selected_memory / GRID_WIDTH) as f32;
@@ -678,8 +899,45 @@ fn calculate_icon_transition_positions(selected_memory: usize) -> (Vec2, Vec2) {
         pixel_pos(xp),
         pixel_pos(yp) + GRID_OFFSET
     );
-    let dialog_pos = Vec2::new(PADDING, PADDING);
+    let dialog_pos = Vec2::new(DIALOG_X + DIALOG_ICON_INSET, DIALOG_Y + DIALOG_ICON_INSET);
     (grid_pos, dialog_pos)
+}
+
+fn draw_icon(icon: &Texture2D, x: f32, y: f32, size: f32, alpha: f32) {
+    draw_texture_ex(icon, x.round(), y.round(), Color { a: alpha, ..WHITE }, DrawTextureParams {
+        dest_size: Some(Vec2::new(size, size)),
+        ..Default::default()
+    });
+}
+
+/// The cursor around a grid slot or storage button at `x`, `y`. It stays still behind a dialog, whose
+/// own cursor movements would otherwise make it pop as well
+fn draw_tile_cursor(x: f32, y: f32, behind_dialog: bool, animation_state: &AnimationState) {
+    let scale = if behind_dialog { 1.0 } else { animation_state.get_cursor_scale() };
+    let size = TILE_SIZE + TILE_CURSOR_MARGIN * 2.0;
+    draw_cursor_scaled(x - TILE_CURSOR_MARGIN, y - TILE_CURSOR_MARGIN, size, size, scale, animation_state, 1.0);
+}
+
+/// A button holding an arrow that switches between storage media. When focused the cursor goes behind
+/// the button, so the button stays visible on top of it the way a game icon does
+fn draw_storage_arrow(x: f32, y: f32, dir: f32, enabled: bool, focused: bool, behind_dialog: bool, shake: f32, animation_state: &AnimationState) {
+    let x = x + shake;
+    let (bx, by, size) = (x - 2.0, y - 2.0, TILE_SIZE + 4.0);
+    if focused {
+        draw_tile_cursor(x, y, behind_dialog, animation_state);
+        // no drop shadow here: it would darken one side of the cursor
+        draw_rounded_rect(bx, by, size, size, STORAGE_BUTTON_COLOR);
+        draw_rounded_outline(bx, by, size, size, PANEL_BORDER_COLOR);
+    } else {
+        draw_panel_filled(bx, by, size, size, STORAGE_BUTTON_COLOR, 1.0);
+    }
+    // Centered in the button, which spans 2 pixels around the tile: the 8 pixel long arrow covers
+    // columns 12 to 19 of the tile and its 15 pixel wide base rows 8 to 22. It bobs a pixel either way
+    // while focused and usable, and is faded when there is no storage that way.
+    let bob = if focused && enabled { arrow_bob(animation_state) - 1.0 } else { 0.0 };
+    let base = Vec2::new(x + (TILE_SIZE - 1.0) / 2.0 - dir * 3.5, y + TILE_SIZE / 2.0 - 1.0);
+    let fade = if enabled { 1.0 } else { 0.3 };
+    draw_pointer_arrow(base, Vec2::new(dir, 0.0), bob, fade, STORAGE_BUTTON_COLOR, animation_state, 1.0);
 }
 
 fn render_data_view(
@@ -694,236 +952,233 @@ fn render_data_view(
     animation_state: &mut AnimationState,
     playtime_cache: &mut PlaytimeCache,
     size_cache: &mut SizeCache,
+    behind_dialog: bool,
 ) {
-    let xp = (selected_memory % GRID_WIDTH) as f32;
-    let yp = (selected_memory / GRID_WIDTH) as f32;
+    const STORAGE_INFO_X: f32 = TILE_SIZE*2.0;
+    const STORAGE_INFO_Y: f32 = 14.0;
+    const STORAGE_INFO_WIDTH: f32 = SCREEN_WIDTH as f32 - STORAGE_INFO_X * 2.0;
+    const STORAGE_INFO_HEIGHT: f32 = 40.0;
 
-    // Draw grid selection highlight when focused on grid
-    if let UIFocus::Grid = input_state.ui_focus {
-        let cursor_color = animation_state.get_cursor_color();
-        let cursor_thickness = 6.0;
-        let cursor_scale = animation_state.get_cursor_scale();
+    draw_rectangle(0.0, 0.0, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32, UI_BG_COLOR);
 
-        let base_size = TILE_SIZE + 6.0;
-        let scaled_size = base_size * cursor_scale;
-        let offset = (scaled_size - base_size) / 2.0;
+    let grid_focused = input_state.ui_focus == UIFocus::Grid;
+    let selected_x = selected_memory % GRID_WIDTH;
+    let selected_y = selected_memory / GRID_WIDTH;
 
-        draw_rectangle_lines(
-            pixel_pos(xp)-3.0-SELECTED_OFFSET - offset,
-            pixel_pos(yp)-3.0-SELECTED_OFFSET+GRID_OFFSET - offset,
-            scaled_size,
-            scaled_size,
-            cursor_thickness,
-            cursor_color
-        );
-    }
+    for y in 0..GRID_HEIGHT {
+        for x in 0..GRID_WIDTH {
+            let px = pixel_pos(x as f32);
+            let py = pixel_pos(y as f32) + GRID_OFFSET;
+            let memory = memories.get(get_memory_index(x + GRID_WIDTH * y, scroll_offset));
+            let selected = grid_focused && x == selected_x && y == selected_y;
 
-    for x in 0..GRID_WIDTH {
-        for y in 0..GRID_HEIGHT {
-            let memory_index = get_memory_index(x + GRID_WIDTH * y, scroll_offset);
-
-            if xp as usize == x && yp as usize == y {
-                if let UIFocus::Grid = input_state.ui_focus {
-                    draw_rectangle(pixel_pos(x as f32)-SELECTED_OFFSET, pixel_pos(y as f32)-SELECTED_OFFSET+GRID_OFFSET, TILE_SIZE, TILE_SIZE, UI_BG_COLOR);
-                } else {
-                    draw_rectangle(pixel_pos(x as f32)-2.0, pixel_pos(y as f32)+GRID_OFFSET-2.0, TILE_SIZE+4.0, TILE_SIZE+4.0, UI_BG_COLOR);
-                }
+            if memory.is_some() {
+                draw_rounded_rect(px - 2.0, py - 2.0, TILE_SIZE + 4.0, TILE_SIZE + 4.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 });
             } else {
-                draw_rectangle(pixel_pos(x as f32)-2.0, pixel_pos(y as f32)+GRID_OFFSET-2.0, TILE_SIZE+4.0, TILE_SIZE+4.0, UI_BG_COLOR);
+                // empty slots are only hinted at
+                draw_rounded_rect(px - 2.0, py - 2.0, TILE_SIZE + 4.0, TILE_SIZE + 4.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.22 });
+                draw_rounded_outline(px - 2.0, py - 2.0, TILE_SIZE + 4.0, TILE_SIZE + 4.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.06 });
+            }
+            if selected {
+                draw_tile_cursor(px, py, behind_dialog, animation_state);
             }
 
-            let Some(mem) = memories.get(memory_index) else {
+            let Some(mem) = memory else {
                 continue;
             };
 
-            // Skip rendering the icon at its grid position during transitions
-            if xp as usize == x && yp as usize == y && animation_state.dialog_transition_time > 0.0 {
+            // the selected icon is in the dialog, or flying to or from it, rather than in its slot
+            if x == selected_x && y == selected_y && behind_dialog {
                 continue;
             }
 
-            let icon = match icon_cache.get(&mem.id) {
-                Some(icon) => icon,
-                None => placeholder,
-            };
-
-            let params = DrawTextureParams {
-                dest_size: Some(Vec2 {x: TILE_SIZE, y: TILE_SIZE }),
-                source: Some(Rect { x: 0.0, y: 0.0, h: icon.height(), w: icon.width() }),
-                rotation: 0.0,
-                flip_x: false,
-                flip_y: false,
-                pivot: None
-            };
-            if xp as usize == x && yp as usize == y {
-                if let UIFocus::Grid = input_state.ui_focus {
-                    draw_texture_ex(&icon, pixel_pos(x as f32)-SELECTED_OFFSET, pixel_pos(y as f32)-SELECTED_OFFSET+GRID_OFFSET, WHITE, params);
-                } else {
-                    draw_texture_ex(&icon, pixel_pos(x as f32), pixel_pos(y as f32)+GRID_OFFSET, WHITE, params);
-                }
-            } else {
-                draw_texture_ex(&icon, pixel_pos(x as f32), pixel_pos(y as f32)+GRID_OFFSET, WHITE, params);
-            }
+            let icon = icon_cache.get(&mem.id).unwrap_or(placeholder);
+            draw_icon(icon, px, py, TILE_SIZE, 1.0);
         }
     }
 
-    // Storage media info area with navigation
-    const STORAGE_INFO_WIDTH: f32 = 512.0;
-    const STORAGE_INFO_X: f32 = TILE_SIZE*2.0;
-    const STORAGE_INFO_Y: f32 = 16.0;
-    const STORAGE_INFO_HEIGHT: f32 = 36.0;
-    const NAV_ARROW_SIZE: f32 = 10.0;
-    const NAV_ARROW_OUTLINE: f32 = 1.0;
-
-    // Draw storage info background
-    draw_rectangle(STORAGE_INFO_X, STORAGE_INFO_Y, STORAGE_INFO_WIDTH, STORAGE_INFO_HEIGHT, UI_BG_COLOR);
-    draw_rectangle_lines(STORAGE_INFO_X-4.0, STORAGE_INFO_Y-4.0, STORAGE_INFO_WIDTH+8.0, STORAGE_INFO_HEIGHT+8.0, 4.0, UI_BG_COLOR_DARK);
+    // Storage media header, between the buttons that switch media
+    draw_panel(STORAGE_INFO_X, STORAGE_INFO_Y, STORAGE_INFO_WIDTH, STORAGE_INFO_HEIGHT, 1.0);
 
     if let Ok(state) = storage_state.lock() {
-        if !state.media.is_empty() {
-            // Draw left arrow background
-            let left_box_x = PADDING;  // Align with leftmost grid column
-            let left_box_y = STORAGE_INFO_Y + STORAGE_INFO_HEIGHT/2.0 - TILE_SIZE/2.0;
-            let left_shake = animation_state.calculate_shake_offset(ShakeTarget::LeftArrow);
+        if state.media.is_empty() {
+            text_centered(ctx, "NO STORAGE", text_baseline(ctx, STORAGE_INFO_Y, STORAGE_INFO_HEIGHT), TEXT_DIM_COLOR);
+        } else {
+            let arrow_y = STORAGE_INFO_Y + STORAGE_INFO_HEIGHT / 2.0 - TILE_SIZE / 2.0;
+            draw_storage_arrow(
+                PADDING, arrow_y, -1.0,
+                state.selected > 0,
+                input_state.ui_focus == UIFocus::StorageLeft,
+                behind_dialog,
+                animation_state.calculate_shake_offset(ShakeTarget::LeftArrow),
+                animation_state,
+            );
+            draw_storage_arrow(
+                pixel_pos(GRID_WIDTH as f32 - 1.0), arrow_y, 1.0,
+                state.selected < state.media.len() - 1,
+                input_state.ui_focus == UIFocus::StorageRight,
+                behind_dialog,
+                animation_state.calculate_shake_offset(ShakeTarget::RightArrow),
+                animation_state,
+            );
 
-            if let UIFocus::StorageLeft = input_state.ui_focus {
-                let cursor_color = animation_state.get_cursor_color();
-                let cursor_thickness = 6.0;
-                let cursor_scale = animation_state.get_cursor_scale();
+            let media = &state.media[state.selected];
+            let name = media_label(&media.id);
+            let name = fit_text(ctx, &name, STORAGE_INFO_WIDTH - 96.0);
+            text_centered(ctx, &name, STORAGE_INFO_Y + 18.0, WHITE);
+            text_centered(ctx, &format!("{} FREE", format_size(media.free as f32)), STORAGE_INFO_Y + 34.0, TEXT_DIM_COLOR);
 
-                let base_size = TILE_SIZE + 6.0;
-                let scaled_size = base_size * cursor_scale;
-                let offset = (scaled_size - base_size) / 2.0;
-
-                draw_rectangle(left_box_x-SELECTED_OFFSET + left_shake, left_box_y-SELECTED_OFFSET, TILE_SIZE, TILE_SIZE, UI_BG_COLOR);
-                draw_rectangle_lines(
-                    left_box_x-3.0-SELECTED_OFFSET + left_shake - offset,
-                    left_box_y-3.0-SELECTED_OFFSET - offset,
-                    scaled_size,
-                    scaled_size,
-                    cursor_thickness,
-                    cursor_color
-                );
-            } else {
-                draw_rectangle(left_box_x-2.0 + left_shake, left_box_y-2.0, TILE_SIZE+4.0, TILE_SIZE+4.0, UI_BG_COLOR);
+            // which of the media this is, when there are several
+            if state.media.len() > 1 {
+                let dot = 4.0;
+                let gap = 4.0;
+                let total = state.media.len() as f32 * (dot + gap) - gap;
+                let x0 = STORAGE_INFO_X + STORAGE_INFO_WIDTH - 12.0 - total;
+                for i in 0..state.media.len() {
+                    let color = if i == state.selected { WHITE } else { Color { r: 1.0, g: 1.0, b: 1.0, a: 0.25 } };
+                    draw_rectangle((x0 + i as f32 * (dot + gap)).round(), STORAGE_INFO_Y + STORAGE_INFO_HEIGHT / 2.0 - dot / 2.0, dot, dot, color);
+                }
             }
-
-            let left_offset = if let UIFocus::StorageLeft = input_state.ui_focus {
-                SELECTED_OFFSET
-            } else {
-                0.0
-            };
-
-            let left_points = [
-                Vec2::new(4.0 + left_box_x + TILE_SIZE/2.0 - NAV_ARROW_SIZE - left_offset + left_shake, left_box_y + TILE_SIZE/2.0 - left_offset),
-                Vec2::new(4.0 + left_box_x + TILE_SIZE/2.0 - left_offset + left_shake, left_box_y + TILE_SIZE/2.0 - NAV_ARROW_SIZE - left_offset),
-                Vec2::new(4.0 + left_box_x + TILE_SIZE/2.0 - left_offset + left_shake, left_box_y + TILE_SIZE/2.0 + NAV_ARROW_SIZE - left_offset),
-            ];
-            let left_color = if state.selected > 0 {
-                WHITE
-            } else {
-                Color { r: 0.3, g: 0.3, b: 0.3, a: 1.0 } // Dark gray when disabled
-            };
-            draw_triangle(left_points[0], left_points[1], left_points[2], left_color);
-            draw_triangle_lines(left_points[0], left_points[1], left_points[2], NAV_ARROW_OUTLINE, BLACK);
-
-            // Draw right arrow background
-            let right_box_x = PADDING + (GRID_WIDTH as f32 - 1.0) * (TILE_SIZE + PADDING);  // Align with rightmost grid column
-            let right_box_y = STORAGE_INFO_Y + STORAGE_INFO_HEIGHT/2.0 - TILE_SIZE/2.0;
-            let right_shake = animation_state.calculate_shake_offset(ShakeTarget::RightArrow);
-
-            if let UIFocus::StorageRight = input_state.ui_focus {
-                let cursor_color = animation_state.get_cursor_color();
-                let cursor_thickness = 6.0;
-                let cursor_scale = animation_state.get_cursor_scale();
-
-                let base_size = TILE_SIZE + 6.0;
-                let scaled_size = base_size * cursor_scale;
-                let offset = (scaled_size - base_size) / 2.0;
-
-                draw_rectangle(right_box_x-SELECTED_OFFSET + right_shake, right_box_y-SELECTED_OFFSET, TILE_SIZE, TILE_SIZE, UI_BG_COLOR);
-                draw_rectangle_lines(
-                    right_box_x-3.0-SELECTED_OFFSET + right_shake - offset,
-                    right_box_y-3.0-SELECTED_OFFSET - offset,
-                    scaled_size,
-                    scaled_size,
-                    cursor_thickness,
-                    cursor_color
-                );
-            } else {
-                draw_rectangle(right_box_x-2.0 + right_shake, right_box_y-2.0, TILE_SIZE+4.0, TILE_SIZE+4.0, UI_BG_COLOR);
-            }
-
-            let right_offset = if let UIFocus::StorageRight = input_state.ui_focus {
-                SELECTED_OFFSET
-            } else {
-                0.0
-            };
-            let right_points = [
-                Vec2::new(right_box_x + TILE_SIZE/2.0 + NAV_ARROW_SIZE - 4.0 - right_offset + right_shake, right_box_y + TILE_SIZE/2.0 - right_offset),
-                Vec2::new(right_box_x + TILE_SIZE/2.0 - 4.0 - right_offset + right_shake, right_box_y + TILE_SIZE/2.0 - NAV_ARROW_SIZE - right_offset),
-                Vec2::new(right_box_x + TILE_SIZE/2.0 - 4.0 - right_offset + right_shake, right_box_y + TILE_SIZE/2.0 + NAV_ARROW_SIZE - right_offset),
-            ];
-            let right_color = if state.selected < state.media.len() - 1 {
-                WHITE
-            } else {
-                Color { r: 0.3, g: 0.3, b: 0.3, a: 1.0 } // Dark gray when disabled
-            };
-            draw_triangle(right_points[0], right_points[1], right_points[2], right_color);
-            draw_triangle_lines(right_points[0], right_points[1], right_points[2], NAV_ARROW_OUTLINE, BLACK);
-
-            // Draw storage info text
-            text(&ctx, &state.media[state.selected].id, STORAGE_INFO_X + 2.0, STORAGE_INFO_Y + 17.0);
-            text(&ctx, &format!("{} MB Free", state.media[state.selected].free as f32), STORAGE_INFO_X + 2.0, STORAGE_INFO_Y + 33.0);
         }
     }
 
-    // Draw highlight box for save info
-    draw_rectangle(16.0, 309.0, SCREEN_WIDTH as f32 - 32.0, 40.0, UI_BG_COLOR);
-    draw_rectangle_lines(12.0, 305.0, SCREEN_WIDTH as f32 - 24.0, 48.0, 4.0, UI_BG_COLOR_DARK);
+    // Footer with the selected save's details
+    draw_panel(PADDING, FOOTER_Y, SCREEN_WIDTH as f32 - PADDING * 2.0, FOOTER_HEIGHT, 1.0);
+    let selected_mem = memories.get(get_memory_index(selected_memory, scroll_offset)).filter(|_| grid_focused);
 
-    let memory_index = get_memory_index(selected_memory, scroll_offset);
-    if input_state.ui_focus == UIFocus::Grid {
-        if let Some(selected_mem) = memories.get(memory_index) {
-            let desc = match selected_mem.name.clone() {
-                Some(name) => name,
-                None => selected_mem.id.clone(),
-            };
-
-            let playtime = get_game_playtime(selected_mem, playtime_cache);
-            let size = get_game_size(selected_mem, size_cache);
-            text(&ctx, &desc, 19.0, 327.0);
-            text(&ctx, &format!("{:.1} MB | {:.1} H", size, playtime), 19.0, 345.0);
-        }
+    let text_x = PADDING + 12.0;
+    if let Some(mem) = selected_mem {
+        let desc = mem.name.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| mem.id.clone());
+        let playtime = get_game_playtime(mem, playtime_cache);
+        let size = get_game_size(mem, size_cache);
+        text_colored(ctx, &fit_text(ctx, &desc, SCREEN_WIDTH as f32 - 2.0 * text_x), text_x, FOOTER_Y + 18.0, WHITE);
+        text_colored(ctx, &format!("{}  /  {} PLAYED", format_size(size), format_playtime(playtime)), text_x, FOOTER_Y + 34.0, TEXT_DIM_COLOR);
+    } else {
+        let message = match input_state.ui_focus {
+            UIFocus::Grid if memories.is_empty() => "NO SAVE DATA",
+            UIFocus::Grid => "",
+            UIFocus::StorageLeft => "PREVIOUS STORAGE",
+            UIFocus::StorageRight => "NEXT STORAGE",
+        };
+        text_colored(ctx, message, text_x, text_baseline(ctx, FOOTER_Y, FOOTER_HEIGHT), TEXT_DIM_COLOR);
     }
 
-    // Draw scroll indicators last so they appear on top
-    const SCROLL_INDICATOR_SIZE: f32 = 8.0;  // Size from center to edge
-    const SCROLL_INDICATOR_DISTANCE_TOP: f32 = -13.0;  // Distance from grid edge
-    const SCROLL_INDICATOR_DISTANCE_BOTTOM: f32 = 4.0;  // Distance from grid edge
-    const SCROLL_INDICATOR_OUTLINE: f32 = 1.0;  // Outline thickness
-
-    if scroll_offset > 0 {
-        // Up arrow (pointing up)
-        let points = [
-            Vec2::new(SCREEN_WIDTH as f32 / 2.0, GRID_OFFSET - SCROLL_INDICATOR_DISTANCE_TOP - SCROLL_INDICATOR_SIZE),
-            Vec2::new(SCREEN_WIDTH as f32 / 2.0 - SCROLL_INDICATOR_SIZE, GRID_OFFSET - SCROLL_INDICATOR_DISTANCE_TOP),
-            Vec2::new(SCREEN_WIDTH as f32 / 2.0 + SCROLL_INDICATOR_SIZE, GRID_OFFSET - SCROLL_INDICATOR_DISTANCE_TOP),
-        ];
-        draw_triangle(points[0], points[1], points[2], WHITE);
-        draw_triangle_lines(points[0], points[1], points[2], SCROLL_INDICATOR_OUTLINE, BLACK);
-    }
-
+    // Draw scroll indicators last so they appear on top, in the gaps above and below the grid
+    // the edges of the slot backings in the first and last rows
+    let grid_top = GRID_OFFSET + PADDING - 2.0;
+    let grid_bottom = grid_top + GRID_HEIGHT as f32 * (TILE_SIZE + PADDING) - PADDING + 4.0;
     let next_row_start = get_memory_index(GRID_WIDTH * GRID_HEIGHT, scroll_offset);
-    if next_row_start < memories.len() {
-        // Down arrow (pointing down)
-        let grid_bottom = GRID_OFFSET + GRID_HEIGHT as f32 * (TILE_SIZE + PADDING);
-        let points = [
-            Vec2::new(SCREEN_WIDTH as f32 / 2.0, grid_bottom + SCROLL_INDICATOR_DISTANCE_BOTTOM + SCROLL_INDICATOR_SIZE),
-            Vec2::new(SCREEN_WIDTH as f32 / 2.0 - SCROLL_INDICATOR_SIZE, grid_bottom + SCROLL_INDICATOR_DISTANCE_BOTTOM),
-            Vec2::new(SCREEN_WIDTH as f32 / 2.0 + SCROLL_INDICATOR_SIZE, grid_bottom + SCROLL_INDICATOR_DISTANCE_BOTTOM),
-        ];
-        draw_triangle(points[0], points[1], points[2], WHITE);
-        draw_triangle_lines(points[0], points[1], points[2], SCROLL_INDICATOR_OUTLINE, BLACK);
+    draw_scroll_arrows(grid_top, grid_bottom, scroll_offset > 0, next_row_start < memories.len(), animation_state, 1.0);
+}
+
+/// How far the pointer arrows have bobbed, in whole pixels from 0 to 2, in time with the cursor's pulse
+fn arrow_bob(animation_state: &AnimationState) -> f32 {
+    ((animation_state.cursor_animation_time.sin() * 0.5 + 0.5) * 2.0).round()
+}
+
+/// A pixel triangle 15 pixels wide and 8 long, filled with the accent color and outlined in white, with
+/// a drop shadow. `base` is the middle of its base row, `dir` the way it points (one of the four axis
+/// directions) and `offset` how far it is moved that way. `fade` blends it towards `behind`, the color
+/// it is drawn on, keeping it opaque so its shadow does not show through it.
+fn draw_pointer_arrow(base: Vec2, dir: Vec2, offset: f32, fade: f32, behind: Color, animation_state: &AnimationState, alpha: f32) {
+    const ROWS: i32 = 8;
+    let base = (base + dir * offset).round();
+    let blend = |c: Color| Color {
+        r: behind.r + (c.r - behind.r) * fade,
+        g: behind.g + (c.g - behind.g) * fade,
+        b: behind.b + (c.b - behind.b) * fade,
+        a: alpha,
+    };
+    let outline = blend(WHITE);
+    let fill = blend(animation_state.accent);
+    let shadow = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 * alpha * fade };
+    // a run of pixels `along` rows from the base towards the tip, from `from` across it for `len` pixels
+    let run = |along: f32, from: f32, len: f32, shift: f32, color: Color| {
+        if dir.x == 0.0 {
+            draw_rectangle(base.x + from + shift, base.y + dir.y * along + shift, len, 1.0, color);
+        } else {
+            draw_rectangle(base.x + dir.x * along + shift, base.y + from + shift, 1.0, len, color);
+        }
+    };
+    // the shadow first, so the next rows of the arrow cover its inner part
+    for i in 0..ROWS {
+        let half = (ROWS - 1 - i) as f32;
+        run(i as f32, -half, half * 2.0 + 1.0, 1.0, shadow);
+    }
+    // the base row, then each row towards the tip one pixel narrower on both sides
+    for i in 0..ROWS {
+        let half = (ROWS - 1 - i) as f32;
+        if i == 0 || i == ROWS - 1 {
+            run(i as f32, -half, half * 2.0 + 1.0, 0.0, outline);
+        } else {
+            run(i as f32, -half, 1.0, 0.0, outline);
+            run(i as f32, -half + 1.0, half * 2.0 - 1.0, 0.0, fill);
+            run(i as f32, half, 1.0, 0.0, outline);
+        }
+    }
+}
+
+/// Arrows above and below a list when there is more to scroll to, bobbing in the direction they point.
+/// Their bases sit 3 pixels from `top` and `bottom`, the edges of what scrolls.
+fn draw_scroll_arrows(top: f32, bottom: f32, more_above: bool, more_below: bool, animation_state: &AnimationState, alpha: f32) {
+    let center_x = (SCREEN_WIDTH as f32 / 2.0).floor();
+    let bob = arrow_bob(animation_state);
+    if more_above {
+        draw_pointer_arrow(Vec2::new(center_x, top - 3.0), Vec2::new(0.0, -1.0), bob, 1.0, BLACK, animation_state, alpha);
+    }
+    if more_below {
+        draw_pointer_arrow(Vec2::new(center_x, bottom + 1.0), Vec2::new(0.0, 1.0), bob, 1.0, BLACK, animation_state, alpha);
+    }
+}
+
+/// Break `text` into lines that fit in `max_width`
+fn wrap_text(ctx: &DrawContext, text: &str, max_width: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let candidate = if line.is_empty() { word.to_string() } else { format!("{} {}", line, word) };
+        if !line.is_empty() && text_width(ctx, &candidate) > max_width {
+            lines.push(std::mem::replace(&mut line, word.to_string()));
+        } else {
+            line = candidate;
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines.into_iter().map(|line| fit_text(ctx, &line, max_width)).collect()
+}
+
+/// Draw a progress bar `width` wide, starting at `x`, `y`
+/// A progress bar: a dark track holding a fill in the accent color, lit along its top, with a glint that
+/// sweeps along the fill over and over so the bar looks busy even while the progress holds still
+fn draw_progress_bar_at(x: f32, y: f32, width: f32, progress: f32, animation_state: &AnimationState, alpha: f32) {
+    const HEIGHT: f32 = 12.0;
+    const GLINT_WIDTH: f32 = 14.0;
+    const GLINT_SPEED: f32 = 140.0; // pixels a second
+    const GLINT_PAUSE: f32 = 0.5; // seconds between sweeps
+    let (x, y) = (x.round(), y.round());
+    draw_rounded_rect(x, y, width, HEIGHT, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.5 * alpha });
+    draw_rounded_outline(x, y, width, HEIGHT, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.35 * alpha });
+    let fill = ((width - 6.0) * progress.clamp(0.0, 1.0)).round();
+    if fill < 1.0 {
+        return;
+    }
+    let (fx, fy, fh) = (x + 3.0, y + 3.0, HEIGHT - 6.0);
+    draw_rectangle(fx, fy, fill, fh, Color { a: alpha, ..animation_state.accent });
+    draw_rectangle(fx, fy, fill, 1.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.6 * alpha });
+
+    // the glint crosses the whole track, so it keeps one speed however full the bar is, and shows
+    // only over the fill: a column brightest in its middle and fading towards its edges
+    let period = (width + GLINT_WIDTH) / GLINT_SPEED + GLINT_PAUSE;
+    let glint_x = (get_time() as f32 % period) * GLINT_SPEED - GLINT_WIDTH;
+    for i in 0..GLINT_WIDTH as i32 {
+        let column = (glint_x + i as f32).floor();
+        if column < 0.0 || column >= fill {
+            continue;
+        }
+        let strength = 1.0 - ((i as f32 + 0.5) / GLINT_WIDTH * 2.0 - 1.0).abs();
+        draw_rectangle(fx + column, fy, 1.0, fh, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.55 * strength * alpha });
     }
 }
 
@@ -940,137 +1195,75 @@ fn render_dialog(
     playtime_cache: &mut PlaytimeCache,
     size_cache: &mut SizeCache,
 ) {
-    let (copy_progress, copy_running) = {
-        if let Ok(state) = copy_op_state.lock() {
-            (state.progress, state.running)
-        } else {
-            (0, false)
-        }
-    };
+    const VISIBLE_OPTIONS: usize = 4;
+    const LINE_HEIGHT: f32 = 18.0;
+    // a label, the bar and the percentage under it
+    const COPY_PROGRESS_HEIGHT: f32 = 58.0;
 
-    // Only show dialog background and content when animation is complete
+    let copy_running = copy_op_state.lock().map(|state| state.running).unwrap_or(false);
+
+    let mem = memories.get(get_memory_index(selected_memory, scroll_offset));
+
+    // Only show the card when the icon has arrived in its header
     if animation_state.dialog_transition_progress >= 1.0 {
-        draw_rectangle(0.0, 0.0, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32, UI_BG_COLOR_DIALOG);
-    }
+        draw_rectangle(0.0, 0.0, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32, DIALOG_DIM_COLOR);
 
-    // draw game icon and name
-    let memory_index = get_memory_index(selected_memory, scroll_offset);
-    if let Some(mem) = memories.get(memory_index) {
-        let icon = match icon_cache.get(&mem.id) {
-            Some(icon) => icon,
-            None => &placeholder,
-        };
+        // lay out the body first to know the card's height
+        let body_top = DIALOG_Y + DIALOG_HEADER_HEIGHT + 14.0;
+        let desc_lines = dialog.desc.as_ref()
+            .map(|desc| wrap_text(ctx, desc, DIALOG_WIDTH - 40.0))
+            .unwrap_or_default();
+        let menu_top = body_top + desc_lines.len() as f32 * LINE_HEIGHT + if desc_lines.is_empty() { 0.0 } else { 8.0 };
+        // the card keeps the menu's size while a copy runs in its place, so it does not jump
+        let shown = dialog.options.len().min(VISIBLE_OPTIONS);
+        let menu_bottom = menu_top + shown as f32 * MENU_ROW_HEIGHT + MENU_PANEL_PADDING * 2.0;
+        let body_bottom = menu_bottom.max(body_top + COPY_PROGRESS_HEIGHT);
+        // room below a scrolling menu for its down arrow, which bobs up to 11 pixels below it with its shadow
+        let scrolls = !copy_running && dialog.options.len() > VISIBLE_OPTIONS;
+        let height = body_bottom + if scrolls { 14.0 } else { 10.0 } - DIALOG_Y;
+        draw_panel_filled(DIALOG_X, DIALOG_Y, DIALOG_WIDTH, height, DIALOG_COLOR, 1.0);
 
-        let params = DrawTextureParams {
-            dest_size: Some(Vec2 {x: TILE_SIZE, y: TILE_SIZE }),
-            source: Some(Rect { x: 0.0, y: 0.0, h: icon.height(), w: icon.width() }),
-            rotation: 0.0,
-            flip_x: false,
-            flip_y: false,
-            pivot: None
-        };
-
-        // Use transition position for icon
-        let icon_pos = animation_state.get_dialog_transition_pos();
-        draw_texture_ex(&icon, icon_pos.x, icon_pos.y, WHITE, params);
-
-        // Only show text when animation is complete
-        if animation_state.dialog_transition_progress >= 1.0 {
-            let desc = match mem.name.clone() {
-                Some(name) => name,
-                None => mem.id.clone(),
-            };
-
+        // header: icon, name and details, then a divider
+        draw_rounded_rect(DIALOG_X + DIALOG_ICON_INSET - 2.0, DIALOG_Y + DIALOG_ICON_INSET - 2.0, TILE_SIZE + 4.0, TILE_SIZE + 4.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 });
+        if let Some(mem) = mem {
+            let desc = mem.name.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| mem.id.clone());
             let playtime = get_game_playtime(mem, playtime_cache);
             let size = get_game_size(mem, size_cache);
-            text(&ctx, &desc, TILE_SIZE*2.0, TILE_SIZE-1.0);
-            text(&ctx, &format!("{:.1} MB | {:.1} H", size, playtime), TILE_SIZE*2.0, TILE_SIZE*1.5+1.0);
+            let text_x = DIALOG_X + DIALOG_ICON_INSET + TILE_SIZE + 14.0;
+            let max_width = DIALOG_X + DIALOG_WIDTH - 14.0 - text_x;
+            text_colored(ctx, &fit_text(ctx, &desc, max_width), text_x, DIALOG_Y + 28.0, WHITE);
+            text_colored(ctx, &format!("{}  /  {} PLAYED", format_size(size), format_playtime(playtime)), text_x, DIALOG_Y + 44.0, TEXT_DIM_COLOR);
         }
-    };
+        draw_rectangle(DIALOG_X + 12.0, DIALOG_Y + DIALOG_HEADER_HEIGHT, DIALOG_WIDTH - 24.0, 1.0, PANEL_BORDER_COLOR);
 
-    if copy_running {
-        draw_rectangle_lines(
-            (FONT_SIZE*3) as f32,
-            SCREEN_HEIGHT as f32 / 2.0,
-            (SCREEN_WIDTH as u16 - FONT_SIZE*6) as f32,
-            1.2*FONT_SIZE as f32,
-            4.0,
-            Color {r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
-        );
-        draw_rectangle(
-            (FONT_SIZE*3) as f32 + 0.2*FONT_SIZE as f32,
-            SCREEN_HEIGHT as f32 / 2.0 + 0.2*FONT_SIZE as f32,
-            ((SCREEN_WIDTH as u16 - FONT_SIZE*6) as f32 - 0.4*FONT_SIZE as f32) * (copy_progress as f32 / 100.0),
-            0.8*FONT_SIZE as f32,
-            Color {r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
-        );
-    } else if animation_state.dialog_transition_progress >= 1.0 {
-        if let Some(desc) = dialog.desc.clone() {
-            text(&ctx, &desc, (SCREEN_WIDTH as f32 - measure_text(&desc, Some(&ctx.font), FONT_SIZE, 1.0).width) / 2.0, (FONT_SIZE*7) as f32);
-        }
-
-        // Find the longest option text for centering
-        let longest_option = dialog.options.iter()
-            .map(|opt| opt.text.len())
-            .max()
-            .unwrap_or(0);
-
-        // Calculate the width of the longest option in pixels
-        let longest_width = measure_text(&dialog.options.iter()
-            .find(|opt| opt.text.len() == longest_option)
-            .map(|opt| opt.text.to_uppercase())
-            .unwrap_or_default(),
-            Some(&ctx.font),
-            FONT_SIZE,
-            1.0).width;
-
-        // Calculate the starting X position to center all options
-        let options_start_x = (SCREEN_WIDTH as f32 - longest_width) / 2.0;
-
-        // Add padding to the selection rectangle
-        const SELECTION_PADDING_X: f32 = 16.0;  // Padding on each side
-        const SELECTION_PADDING_Y: f32 = 4.0;   // Padding on top and bottom
-
-        for (i, option) in dialog.options.iter().enumerate() {
-            let y_pos = (FONT_SIZE*10 + FONT_SIZE*2*(i as u16)) as f32;
-            let shake_offset = if option.disabled && i == dialog.selection {
+        if copy_running {
+            // centered in the space the menu had; the value eases towards the copy's real progress
+            let top = (body_top + (body_bottom - body_top - COPY_PROGRESS_HEIGHT) / 2.0).round();
+            let progress = animation_state.progress_shown;
+            text_centered(ctx, "COPYING SAVE DATA", top + 12.0, WHITE);
+            draw_progress_bar_at(DIALOG_X + 28.0, top + 22.0, DIALOG_WIDTH - 56.0, progress, animation_state, 1.0);
+            text_centered(ctx, &format!("{}%", (progress * 100.0).round()), top + 52.0, TEXT_DIM_COLOR);
+        } else {
+            for (i, line) in desc_lines.iter().enumerate() {
+                text_centered(ctx, line, body_top + 12.0 + i as f32 * LINE_HEIGHT, WHITE);
+            }
+            let items: Vec<MenuItem> = dialog.options.iter()
+                .map(|option| MenuItem { label: &option.text, disabled: option.disabled, active: false })
+                .collect();
+            let shake = if dialog.options[dialog.selection].disabled {
                 animation_state.calculate_shake_offset(ShakeTarget::Dialog)
             } else {
                 0.0
             };
-            if option.disabled {
-                text_disabled(&ctx, &option.text, options_start_x + shake_offset, y_pos);
-            } else {
-                text(&ctx, &option.text, options_start_x, y_pos);
-            }
+            draw_menu(ctx, &items, dialog.selection, menu_top, VISIBLE_OPTIONS, animation_state, shake, 1.0, false);
         }
+    }
 
-        // Draw selection rectangle with padding
-        let selection_y = (FONT_SIZE*9 + FONT_SIZE*2*(dialog.selection as u16)) as f32;
-        let selected_option = &dialog.options[dialog.selection];
-        let selection_shake = if selected_option.disabled {
-            animation_state.calculate_shake_offset(ShakeTarget::Dialog)
-        } else {
-            0.0
-        };
-
-        let cursor_color = animation_state.get_cursor_color();
-        let cursor_scale = animation_state.get_cursor_scale();
-        let base_width = longest_width + (SELECTION_PADDING_X * 2.0);
-        let base_height = 1.2*FONT_SIZE as f32 + (SELECTION_PADDING_Y * 2.0);
-        let scaled_width = base_width * cursor_scale;
-        let scaled_height = base_height * cursor_scale;
-        let offset_x = (scaled_width - base_width) / 2.0;
-        let offset_y = (scaled_height - base_height) / 2.0;
-
-        draw_rectangle_lines(
-            options_start_x - SELECTION_PADDING_X + selection_shake - offset_x,
-            selection_y - SELECTION_PADDING_Y - offset_y,
-            scaled_width,
-            scaled_height,
-            4.0,
-            cursor_color
-        );
+    // the icon, flying between the grid and the card's header while the card opens or closes
+    if let Some(mem) = mem {
+        let icon = icon_cache.get(&mem.id).unwrap_or(placeholder);
+        let icon_pos = animation_state.get_dialog_transition_pos();
+        draw_icon(icon, icon_pos.x, icon_pos.y, TILE_SIZE, 1.0);
     }
 }
 
@@ -1102,7 +1295,7 @@ fn create_copy_storage_dialog(storage_state: &Arc<Mutex<StorageMediaState>>) -> 
                 continue;
             }
             options.push(DialogOption {
-                text: format!("{} ({} MB Free)", drive.id.clone(), drive.free),
+                text: format!("{}  ({} FREE)", media_label(&drive.id), format_size(drive.free as f32)),
                 value: drive.id.clone(),
                 disabled: false,
             });
@@ -1228,41 +1421,13 @@ fn render_main_menu(
     animation_state: &AnimationState,
     alpha: f32,
 ) {
-    const MENU_START_Y: f32 = 120.0;
-    const MENU_OPTION_HEIGHT: f32 = 40.0;
-    const MENU_PADDING: f32 = 16.0;
+    const MENU_START_Y: f32 = 118.0;
 
     // the background dimming and the logo are drawn by the caller so they can be animated separately
-    // Draw menu options
-    for (i, option) in menu_options.iter().enumerate() {
-        let y_pos = MENU_START_Y + (i as f32 * MENU_OPTION_HEIGHT);
+    let items: Vec<MenuItem> = menu_options.iter().map(|option| MenuItem::new(option)).collect();
+    draw_menu(ctx, &items, selected_option, MENU_START_Y, items.len(), animation_state, 0.0, alpha, true);
 
-        // Draw selected option highlight
-        if i == selected_option {
-            let mut cursor_color = animation_state.get_cursor_color();
-            cursor_color.a *= alpha;
-            let cursor_scale = animation_state.get_cursor_scale();
-            let base_width = measure_text(option, Some(&ctx.font), FONT_SIZE, 1.0).width + (MENU_PADDING * 2.0);
-            let base_height = FONT_SIZE as f32 + (MENU_PADDING * 2.0);
-            let scaled_width = base_width * cursor_scale;
-            let scaled_height = base_height * cursor_scale;
-            let offset_x = (scaled_width - base_width) / 2.0;
-            let offset_y = (scaled_height - base_height) / 2.0;
-            let x_pos = (SCREEN_WIDTH as f32 - base_width) / 2.0;
-
-            draw_rectangle_lines(x_pos - offset_x, y_pos - 7.0 - offset_y, scaled_width, scaled_height/1.5, 4.0, cursor_color);
-        }
-
-        // Draw text
-        let text_width = measure_text(option, Some(&ctx.font), FONT_SIZE, 1.0).width;
-        let x_pos = (SCREEN_WIDTH as f32 - text_width) / 2.0;
-        let y_pos_text = y_pos + MENU_PADDING;
-
-        text_with_alpha(&ctx, option, x_pos, y_pos_text, alpha);
-    }
-
-    // Draw version number
-    text_with_alpha(&ctx, "V2026.0", SCREEN_WIDTH as f32 - 90.0, SCREEN_HEIGHT as f32 - 20.0, alpha);
+    text_colored(ctx, "V2026.0", PADDING, SCREEN_HEIGHT as f32 - 12.0, with_alpha(TEXT_DIM_COLOR, alpha));
 }
 
 fn render_display_menu(
@@ -1271,59 +1436,17 @@ fn render_display_menu(
     active_option: usize,
     animation_state: &AnimationState,
 ) {
-    const MENU_START_Y: f32 = 120.0;
-    const MENU_OPTION_HEIGHT: f32 = 40.0;
-    const MENU_PADDING: f32 = 16.0;
-    const INDICATOR_SIZE: f32 = 8.0;
-    const INDICATOR_GAP: f32 = 24.0;
+    const MENU_START_Y: f32 = 118.0;
 
     // Draw background
     draw_rectangle(0.0, 0.0, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32, UI_BG_COLOR);
 
-    text(&ctx, "DISPLAY", (SCREEN_WIDTH as f32 - measure_text("DISPLAY", Some(&ctx.font), FONT_SIZE, 1.0).width) / 2.0, 60.0);
+    draw_title(ctx, "DISPLAY", 56.0, animation_state, 1.0);
 
-    for (i, (label, _)) in RESOLUTION_OPTIONS.iter().enumerate() {
-        let y_pos = MENU_START_Y + (i as f32 * MENU_OPTION_HEIGHT);
-        let text_width = measure_text(label, Some(&ctx.font), FONT_SIZE, 1.0).width;
-        let x_pos = (SCREEN_WIDTH as f32 - text_width) / 2.0;
-
-        // Draw selected option highlight
-        if i == selected_option {
-            let cursor_color = animation_state.get_cursor_color();
-            let cursor_scale = animation_state.get_cursor_scale();
-            let base_width = text_width + (MENU_PADDING * 2.0);
-            let base_height = FONT_SIZE as f32 + (MENU_PADDING * 2.0);
-            let scaled_width = base_width * cursor_scale;
-            let scaled_height = base_height * cursor_scale;
-            let offset_x = (scaled_width - base_width) / 2.0;
-            let offset_y = (scaled_height - base_height) / 2.0;
-            let box_x = (SCREEN_WIDTH as f32 - base_width) / 2.0;
-
-            draw_rectangle_lines(box_x - offset_x, y_pos - 7.0 - offset_y, scaled_width, scaled_height/1.5, 4.0, cursor_color);
-        }
-
-        // Draw a small triangle to the left of the active option
-        if i == active_option {
-            let center_y = y_pos + MENU_PADDING - FONT_SIZE as f32 / 2.0;
-            let tip_x = x_pos - INDICATOR_GAP;
-            let points = [
-                Vec2::new(tip_x - INDICATOR_SIZE, center_y - INDICATOR_SIZE / 2.0),
-                Vec2::new(tip_x - INDICATOR_SIZE, center_y + INDICATOR_SIZE / 2.0),
-                Vec2::new(tip_x, center_y),
-            ];
-            // Shadow offset to match menu text
-            let shadow_offset = Vec2::new(1.0, 1.0);
-            draw_triangle(
-                points[0] + shadow_offset,
-                points[1] + shadow_offset,
-                points[2] + shadow_offset,
-                Color {r:0.0, g:0.0, b:0.0, a:0.9},
-            );
-            draw_triangle(points[0], points[1], points[2], WHITE);
-        }
-
-        text(&ctx, label, x_pos, y_pos + MENU_PADDING);
-    }
+    let items: Vec<MenuItem> = RESOLUTION_OPTIONS.iter().enumerate()
+        .map(|(i, (label, _))| MenuItem { label, disabled: false, active: i == active_option })
+        .collect();
+    draw_menu(ctx, &items, selected_option, MENU_START_Y, items.len(), animation_state, 0.0, 1.0, true);
 }
 
 /// Hand a game's carts to the launcher, which starts it while the bios shows that it is starting,
@@ -1359,6 +1482,14 @@ fn fit_text(ctx: &DrawContext, text: &str, max_width: f32) -> String {
     String::new()
 }
 
+/// The logo with a drop shadow, snapped to whole pixels
+fn draw_logo(logo: &Texture2D, x: f32, y: f32, alpha: f32) {
+    const SHADOW_OFFSET: Vec2 = Vec2::new(2.0, 3.0);
+    let (x, y) = (x.round(), y.round());
+    draw_texture(logo, x + SHADOW_OFFSET.x, y + SHADOW_OFFSET.y, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 * alpha });
+    draw_texture(logo, x, y, Color { a: alpha, ..WHITE });
+}
+
 /// Eased logo movement (0 centered, 1 at the menu position) and menu text alpha
 /// for a menu revealed for `reveal` seconds
 fn menu_reveal_progress(reveal: f32) -> (f32, f32) {
@@ -1377,87 +1508,54 @@ fn render_cart_select(
     animation_state: &AnimationState,
     alpha: f32,
 ) {
-    const MENU_START_Y: f32 = 110.0;
-    const MENU_OPTION_HEIGHT: f32 = 44.0;
+    // clear of the logo, which ends around y 80, with room for the arrow that shows when the list is
+    // scrolled
+    const MENU_START_Y: f32 = 112.0;
+    const MENU_OPTION_HEIGHT: f32 = 40.0;
     const ICON_SIZE: f32 = 32.0;
     const ICON_GAP: f32 = 12.0;
-    const CURSOR_PADDING: f32 = 6.0;
+    const ROW_PADDING: f32 = 10.0;
+    // as many as fit with the arrow below them still clear of the bottom of the screen: the panel
+    // ends at y 324 and the arrow bobs down to 335
     const VISIBLE_OPTIONS: usize = 5;
-    const SCROLL_INDICATOR_SIZE: f32 = 8.0;
 
-    if alpha <= 0.0 {
+    if alpha <= 0.0 || carts.is_empty() {
         return;
     }
 
     // scroll so the selected option stays visible
-    let first = selected_option.saturating_sub(VISIBLE_OPTIONS - 1).min(carts.len().saturating_sub(VISIBLE_OPTIONS));
-    let max_text_width = SCREEN_WIDTH as f32 - 4.0 * PADDING - ICON_SIZE - ICON_GAP;
+    let shown = VISIBLE_OPTIONS.min(carts.len());
+    let first = selected_option.saturating_sub(shown - 1).min(carts.len() - shown);
+    let max_text_width = SCREEN_WIDTH as f32 - 8.0 * PADDING - ICON_SIZE - ICON_GAP;
     let labels: Vec<String> = carts.iter().map(|cart| fit_text(ctx, &cart.name, max_text_width)).collect();
-    let text_widths: Vec<f32> = labels.iter().map(|label| measure_text(label, Some(&ctx.font), FONT_SIZE, 1.0).width).collect();
 
-    // the widest entry is centered and the others are left aligned with it, so the icons line up;
-    // all entries count so the column does not shift while scrolling
-    let widest = text_widths.iter().cloned().fold(0.0, f32::max);
-    let x_pos = ((SCREEN_WIDTH as f32 - (ICON_SIZE + ICON_GAP + widest)) / 2.0).round();
+    // all entries count for the width so the panel does not change while scrolling
+    let widest = labels.iter().map(|label| text_width(ctx, label)).fold(0.0, f32::max);
+    let width = (ROW_PADDING * 2.0 + ICON_SIZE + ICON_GAP + widest + 24.0 + MENU_PANEL_PADDING * 2.0).max(260.0).round();
+    let x = ((SCREEN_WIDTH as f32 - width) / 2.0).round();
+    let height = shown as f32 * MENU_OPTION_HEIGHT + MENU_PANEL_PADDING * 2.0;
+    draw_panel(x, MENU_START_Y, width, height, alpha);
 
-    for (row, (i, label)) in labels.iter().enumerate().skip(first).take(VISIBLE_OPTIONS).enumerate() {
+    for (row, i) in (first..first + shown).enumerate() {
         let cart = &carts[i];
-        let row_y = MENU_START_Y + (row as f32 * MENU_OPTION_HEIGHT);
-        let row_width = ICON_SIZE + ICON_GAP + text_widths[i];
+        let row_y = MENU_START_Y + MENU_PANEL_PADDING + row as f32 * MENU_OPTION_HEIGHT;
+        let row_x = x + MENU_PANEL_PADDING;
 
         if i == selected_option {
-            let mut cursor_color = animation_state.get_cursor_color();
-            cursor_color.a *= alpha;
-            let cursor_scale = animation_state.get_cursor_scale();
-            let base_width = row_width + CURSOR_PADDING * 2.0;
-            let base_height = ICON_SIZE + CURSOR_PADDING * 2.0;
-            let scaled_width = base_width * cursor_scale;
-            let scaled_height = base_height * cursor_scale;
-            draw_rectangle_lines(
-                x_pos - CURSOR_PADDING - (scaled_width - base_width) / 2.0,
-                row_y - CURSOR_PADDING - (scaled_height - base_height) / 2.0,
-                scaled_width, scaled_height, 4.0, cursor_color);
+            draw_cursor(row_x, row_y, width - MENU_PANEL_PADDING * 2.0, MENU_OPTION_HEIGHT, animation_state, alpha);
         }
 
         let icon = cart_icons.get(&cart.path).unwrap_or(placeholder);
-        draw_texture_ex(icon, x_pos, row_y, Color { a: alpha, ..WHITE }, DrawTextureParams {
-            dest_size: Some(Vec2::new(ICON_SIZE, ICON_SIZE)),
-            ..Default::default()
-        });
+        let icon_x = row_x + ROW_PADDING;
+        let icon_y = row_y + (MENU_OPTION_HEIGHT - ICON_SIZE) / 2.0;
+        draw_icon(icon, icon_x, icon_y, ICON_SIZE, alpha);
 
-        // vertically centered on the icon
-        let text_y = row_y + (ICON_SIZE + FONT_SIZE as f32) / 2.0 - 2.0;
-        text_with_alpha(ctx, label, x_pos + ICON_SIZE + ICON_GAP, text_y, alpha);
+        let color = if i == selected_option { WHITE } else { Color { r: 0.85, g: 0.85, b: 0.9, a: 1.0 } };
+        text_colored(ctx, &labels[i], icon_x + ICON_SIZE + ICON_GAP, text_baseline(ctx, row_y, MENU_OPTION_HEIGHT), with_alpha(color, alpha));
     }
 
-    // arrows above and below the list when it scrolls
-    let color = Color { a: alpha, ..WHITE };
-    let center_x = SCREEN_WIDTH as f32 / 2.0;
-    let half = SCROLL_INDICATOR_SIZE / 2.0;
-    if first > 0 {
-        let y = MENU_START_Y - CURSOR_PADDING - 10.0;
-        draw_triangle(Vec2::new(center_x - half, y + half), Vec2::new(center_x + half, y + half), Vec2::new(center_x, y - half), color);
-    }
-    if first + VISIBLE_OPTIONS < carts.len() {
-        let y = MENU_START_Y + VISIBLE_OPTIONS as f32 * MENU_OPTION_HEIGHT + 2.0;
-        draw_triangle(Vec2::new(center_x - half, y - half), Vec2::new(center_x + half, y - half), Vec2::new(center_x, y + half), color);
-    }
-}
-
-/// Draw a progress bar across the middle of the screen, like the one for copying save data
-fn draw_progress_bar(progress: f32, alpha: f32) {
-    let color = Color { a: alpha, ..WHITE };
-    let x = (FONT_SIZE*3) as f32;
-    let y = SCREEN_HEIGHT as f32 / 2.0;
-    let width = (SCREEN_WIDTH as u16 - FONT_SIZE*6) as f32;
-    draw_rectangle_lines(x, y, width, 1.2*FONT_SIZE as f32, 4.0, color);
-    draw_rectangle(
-        x + 0.2*FONT_SIZE as f32,
-        y + 0.2*FONT_SIZE as f32,
-        (width - 0.4*FONT_SIZE as f32) * progress.clamp(0.0, 1.0),
-        0.8*FONT_SIZE as f32,
-        color,
-    );
+    // arrows above and below the panel when it scrolls
+    draw_scroll_arrows(MENU_START_Y, MENU_START_Y + height, first > 0, first + shown < carts.len(), animation_state, alpha);
 }
 
 /// The update screen: a title and the update's name, then either the options or a progress bar.
@@ -1472,68 +1570,35 @@ fn render_update(
     animation_state: &AnimationState,
     alpha: f32,
 ) {
-    const TITLE_Y: f32 = 120.0;
-    const NAME_Y: f32 = 144.0;
-    const MENU_GAP: f32 = 36.0;
-    const MENU_OPTION_HEIGHT: f32 = 40.0;
-    const MENU_PADDING: f32 = 16.0;
+    const TITLE_Y: f32 = SCREEN_TITLE_Y;
+    // clear of the title's underline
+    const NAME_Y: f32 = 162.0;
+    // from the last line of text to the progress bar
+    const BAR_GAP: f32 = 30.0;
+    const MENU_GAP: f32 = 18.0;
     const VISIBLE_OPTIONS: usize = 4;
-    const SCROLL_INDICATOR_SIZE: f32 = 8.0;
 
     if alpha <= 0.0 {
         return;
     }
 
-    let centered_x = |text: &str| ((SCREEN_WIDTH as f32 - measure_text(text, Some(&ctx.font), FONT_SIZE, 1.0).width) / 2.0).round();
-    text_with_alpha(ctx, title, centered_x(title), TITLE_Y, alpha);
+    draw_title(ctx, title, TITLE_Y, animation_state, alpha);
     if let Some(name) = name {
         let name = fit_text(ctx, name, SCREEN_WIDTH as f32 - 4.0 * PADDING);
-        text_with_alpha(ctx, &name, centered_x(&name), NAME_Y, alpha);
+        text_centered(ctx, &name, NAME_Y, with_alpha(TEXT_DIM_COLOR, alpha));
     }
 
     if let Some(progress) = progress {
-        draw_progress_bar(progress, alpha);
+        let width = SCREEN_WIDTH as f32 - 12.0 * PADDING;
+        let bar_y = if name.is_some() { NAME_Y } else { TITLE_Y } + BAR_GAP;
+        draw_progress_bar_at((SCREEN_WIDTH as f32 - width) / 2.0, bar_y, width, progress, animation_state, alpha);
+        text_centered(ctx, &format!("{}%", (progress.clamp(0.0, 1.0) * 100.0).round()), bar_y + 32.0, with_alpha(TEXT_DIM_COLOR, alpha));
         return;
     }
 
     let menu_start_y = if name.is_some() { NAME_Y } else { TITLE_Y } + MENU_GAP;
-    // scroll so the selected option stays visible
-    let first = selected_option.saturating_sub(VISIBLE_OPTIONS - 1).min(options.len().saturating_sub(VISIBLE_OPTIONS));
-    for (row, (i, option)) in options.iter().enumerate().skip(first).take(VISIBLE_OPTIONS).enumerate() {
-        let y_pos = menu_start_y + (row as f32 * MENU_OPTION_HEIGHT);
-        let label = fit_text(ctx, option, SCREEN_WIDTH as f32 - 4.0 * PADDING);
-        let text_width = measure_text(&label, Some(&ctx.font), FONT_SIZE, 1.0).width;
-
-        if i == selected_option {
-            let mut cursor_color = animation_state.get_cursor_color();
-            cursor_color.a *= alpha;
-            let cursor_scale = animation_state.get_cursor_scale();
-            let base_width = text_width + (MENU_PADDING * 2.0);
-            let base_height = FONT_SIZE as f32 + (MENU_PADDING * 2.0);
-            let scaled_width = base_width * cursor_scale;
-            let scaled_height = base_height * cursor_scale;
-            let offset_x = (scaled_width - base_width) / 2.0;
-            let offset_y = (scaled_height - base_height) / 2.0;
-            let x_pos = (SCREEN_WIDTH as f32 - base_width) / 2.0;
-
-            draw_rectangle_lines(x_pos - offset_x, y_pos - 7.0 - offset_y, scaled_width, scaled_height/1.5, 4.0, cursor_color);
-        }
-
-        text_with_alpha(ctx, &label, (SCREEN_WIDTH as f32 - text_width) / 2.0, y_pos + MENU_PADDING, alpha);
-    }
-
-    // arrows above and below the list when it scrolls
-    let color = Color { a: alpha, ..WHITE };
-    let center_x = SCREEN_WIDTH as f32 / 2.0;
-    let half = SCROLL_INDICATOR_SIZE / 2.0;
-    if first > 0 {
-        let y = menu_start_y - 14.0;
-        draw_triangle(Vec2::new(center_x - half, y + half), Vec2::new(center_x + half, y + half), Vec2::new(center_x, y - half), color);
-    }
-    if first + VISIBLE_OPTIONS < options.len() {
-        let y = menu_start_y + VISIBLE_OPTIONS as f32 * MENU_OPTION_HEIGHT;
-        draw_triangle(Vec2::new(center_x - half, y - half), Vec2::new(center_x + half, y - half), Vec2::new(center_x, y + half), color);
-    }
+    let items: Vec<MenuItem> = options.iter().map(|option| MenuItem::new(option)).collect();
+    draw_menu(ctx, &items, selected_option, menu_start_y, VISIBLE_OPTIONS, animation_state, 0.0, alpha, true);
 }
 
 fn main() {
@@ -1555,7 +1620,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
     let mut dialogs: Vec<Dialog> = Vec::new();
     let mut dialog_state = DialogState::None;
     let font = load_ttf_font_from_bytes(include_bytes!("../november.ttf")).unwrap();
-    let background = Texture2D::from_file_with_format(include_bytes!("../background.png"), Some(ImageFormat::Png));
+    let background = background::Background::new();
     let logo = Texture2D::from_file_with_format(include_bytes!("../logo.png"), Some(ImageFormat::Png));
     let placeholder = Texture2D::from_file_with_format(include_bytes!("../placeholder.png"), Some(ImageFormat::Png));
     let mut icon_cache: HashMap<String, Texture2D> = HashMap::new();
@@ -1706,24 +1771,6 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
     }));
 
 
-    let mut bgx = 0.0;
-
-    let color_targets: [Color; 6] = [
-        Color { r: 1.0, g: 0.5, b: 0.5, a: 1.0 },
-        Color { r: 1.0, g: 1.0, b: 0.5, a: 1.0 },
-        Color { r: 0.5, g: 1.0, b: 0.5, a: 1.0 },
-        Color { r: 0.5, g: 1.0, b: 1.0, a: 1.0 },
-        Color { r: 0.5, g: 0.5, b: 1.0, a: 1.0 },
-        Color { r: 1.0, g: 0.5, b: 1.0, a: 1.0 },
-    ];
-
-    let mut bg_color = color_targets[0].clone();
-    let mut tg_color = color_targets[1].clone();
-
-    let mut target = 1;
-
-    const DELTA: f32 = 0.0001;
-
     let launcher_start_time = get_time();
     // reset whenever the launcher screen is entered again from the main menu
     let mut launcher_screen_time = launcher_start_time;
@@ -1733,33 +1780,9 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
 
     loop {
         clear_background(BLACK);
+        let background_time = (get_time() - launcher_start_time) as f32;
         if menu_reveal > 0.0 {
-            draw_texture(&background, bgx-(SCREEN_WIDTH as f32), 0.0, bg_color);
-            draw_texture(&background, bgx, 0.0, bg_color);
-        }
-        bgx = (bgx + 0.1) % (SCREEN_WIDTH as f32);
-
-        if bg_color.r < tg_color.r {
-            bg_color.r += DELTA;
-        } else if bg_color.r > tg_color.r {
-            bg_color.r -= DELTA;
-        }
-
-        if bg_color.g < tg_color.g {
-            bg_color.g += DELTA;
-        } else if bg_color.g > tg_color.g {
-            bg_color.g -= DELTA;
-        }
-
-        if bg_color.b < tg_color.b {
-            bg_color.b += DELTA;
-        } else if bg_color.b > tg_color.b {
-            bg_color.b -= DELTA;
-        }
-
-        if (bg_color.r - tg_color.r).abs() < 0.01 && (bg_color.g - tg_color.g).abs() < 0.01 && (bg_color.b - tg_color.b).abs() < 0.01 {
-            target = (target + 1) % 6;
-            tg_color = color_targets[target].clone();
+            background.draw(background_time, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32);
         }
 
         let mut action_dialog_id = String::new();
@@ -1773,6 +1796,8 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
         animation_state.update_shake(get_frame_time());
         animation_state.update_cursor_animation(get_frame_time());
         animation_state.update_dialog_transition(get_frame_time());
+        animation_state.update_progress();
+        animation_state.accent = background::Background::accent(background_time);
 
         cart_watch.store(matches!(current_screen, Screen::Launcher | Screen::CartSelect | Screen::Update), Ordering::Relaxed);
 
@@ -1826,9 +1851,9 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                         velocity.y = -velocity.y.abs();
                     }
                     *position = position.clamp(Vec2::ZERO, max);
-                    draw_texture(&logo, position.x.round(), position.y.round(), Color { a: logo_alpha, ..WHITE });
+                    draw_logo(&logo, position.x, position.y, logo_alpha);
                 } else {
-                    draw_texture(&logo, LOGO_X, logo_center_y, Color { a: logo_alpha, ..WHITE });
+                    draw_logo(&logo, LOGO_X, logo_center_y, logo_alpha);
                 }
 
                 // show the logo for a minimum time at startup before starting an inserted cart
@@ -1887,7 +1912,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                     Color { a: 1.0 - logo_t * (1.0 - UI_BG_COLOR.a), ..UI_BG_COLOR });
                 render_main_menu(&ctx, &MAIN_MENU_OPTIONS, main_menu_selection, &animation_state, text_alpha);
                 let logo_y = logo_center_y + (LOGO_MENU_Y - logo_center_y) * logo_t;
-                draw_texture(&logo, LOGO_X, logo_y, Color { a: logo_alpha, ..WHITE });
+                draw_logo(&logo, LOGO_X, logo_y, logo_alpha);
 
                 if transition_to_menu && menu_reveal >= MENU_REVEAL_DURATION {
                     current_screen = Screen::MainMenu;
@@ -1924,7 +1949,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                 }
                 render_cart_select(&ctx, &cart_select_list, cart_selection, &cart_icons, &placeholder, &animation_state, text_alpha);
                 let logo_y = logo_center_y + (LOGO_MENU_Y - logo_center_y) * logo_t;
-                draw_texture(&logo, LOGO_X, logo_y, Color { a: logo_alpha, ..WHITE });
+                draw_logo(&logo, LOGO_X, logo_y, logo_alpha);
 
                 if cart_select_leaving {
                     if cart_select_reveal <= 0.0 {
@@ -1995,9 +2020,10 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                 };
                 update_selection = update_selection.min(options.len().saturating_sub(1));
                 let name = (!choosing).then(|| update::deployment_name(&update_path));
+                let progress = progress.map(|progress| animation_state.smooth_progress(progress, get_frame_time()));
                 render_update(&ctx, title, name.as_deref(), &options, update_selection, progress, &animation_state, text_alpha);
                 let logo_y = logo_center_y + (LOGO_MENU_Y - logo_center_y) * logo_t;
-                draw_texture(&logo, LOGO_X, logo_y, Color { a: logo_alpha, ..WHITE });
+                draw_logo(&logo, LOGO_X, logo_y, logo_alpha);
 
                 if update_leaving {
                     if update_reveal <= 0.0 {
@@ -2054,21 +2080,21 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                 if let Some(start_time) = fade_start_time {
                     let elapsed = get_time() - start_time;
                     let fade_progress = (elapsed / FADE_DURATION).min(1.0) as f32;
-                    draw_texture(&logo, LOGO_X, logo_center_y, Color { a: logo_alpha * (1.0 - fade_progress), ..WHITE });
+                    draw_logo(&logo, LOGO_X, logo_center_y, logo_alpha * (1.0 - fade_progress));
 
                     // once faded out and lingered, the logo breathes until the game shows a window
                     // and the launcher stops the bios
                     let starting = elapsed - FADE_DURATION - FADE_LINGER_DURATION;
                     if starting > 0.0 {
                         let alpha = 0.5 - 0.5 * (starting * std::f64::consts::TAU / STARTING_PULSE_PERIOD).cos();
-                        draw_texture(&logo, LOGO_X, logo_center_y, Color { a: alpha as f32, ..WHITE });
+                        draw_logo(&logo, LOGO_X, logo_center_y, alpha as f32);
                     }
                 }
             },
             Screen::MainMenu => {
                 draw_rectangle(0.0, 0.0, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32, UI_BG_COLOR);
                 render_main_menu(&ctx, &MAIN_MENU_OPTIONS, main_menu_selection, &animation_state, 1.0);
-                draw_texture(&logo, LOGO_X, LOGO_MENU_Y, WHITE);
+                draw_logo(&logo, LOGO_X, LOGO_MENU_Y, 1.0);
 
                 // Handle main menu navigation
                 if input_state.up {
@@ -2150,7 +2176,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
 
                 match dialog_state {
                     DialogState::None => {
-                        render_data_view(&ctx, selected_memory, &memories, &icon_cache, &storage_state, &placeholder, scroll_offset, &mut input_state, &mut animation_state, &mut playtime_cache, &mut size_cache);
+                        render_data_view(&ctx, selected_memory, &memories, &icon_cache, &storage_state, &placeholder, scroll_offset, &mut input_state, &mut animation_state, &mut playtime_cache, &mut size_cache, false);
 
                         // Handle back navigation
                         if input_state.back {
@@ -2309,32 +2335,27 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                             },
                         }
                     },
-                    DialogState::Opening => {
-                        // During opening, only render the main view and the transitioning icon
-                        render_data_view(&ctx, selected_memory, &memories, &icon_cache, &storage_state, &placeholder, scroll_offset, &mut input_state, &mut animation_state, &mut playtime_cache, &mut size_cache);
-                        // Only render the icon during transition
+                    DialogState::Opening | DialogState::Closing => {
+                        // render the grid and the icon flying between it and the card, while the screen dims
+                        render_data_view(&ctx, selected_memory, &memories, &icon_cache, &storage_state, &placeholder, scroll_offset, &mut input_state, &mut animation_state, &mut playtime_cache, &mut size_cache, true);
+                        let t = animation_state.dialog_transition_progress;
+                        let dim = if dialog_state == DialogState::Opening { t } else { 1.0 - t };
+                        draw_rectangle(0.0, 0.0, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32, with_alpha(DIALOG_DIM_COLOR, dim));
                         let memory_index = get_memory_index(selected_memory, scroll_offset);
                         if let Some(mem) = memories.get(memory_index) {
-                            let icon = match icon_cache.get(&mem.id) {
-                                Some(icon) => icon,
-                                None => &placeholder,
-                            };
-
-                            let params = DrawTextureParams {
-                                dest_size: Some(Vec2 {x: TILE_SIZE, y: TILE_SIZE }),
-                                source: Some(Rect { x: 0.0, y: 0.0, h: icon.height(), w: icon.width() }),
-                                rotation: 0.0,
-                                flip_x: false,
-                                flip_y: false,
-                                pivot: None
-                            };
-
+                            let icon = icon_cache.get(&mem.id).unwrap_or(&placeholder);
                             let icon_pos = animation_state.get_dialog_transition_pos();
-                            draw_texture_ex(&icon, icon_pos.x, icon_pos.y, WHITE, params);
+                            draw_icon(icon, icon_pos.x, icon_pos.y, TILE_SIZE, 1.0);
                         }
                     },
                     DialogState::Open => {
-                        // When dialog is fully open, only render the dialog
+                        // the card over the dimmed grid
+                        render_data_view(&ctx, selected_memory, &memories, &icon_cache, &storage_state, &placeholder, scroll_offset, &mut input_state, &mut animation_state, &mut playtime_cache, &mut size_cache, true);
+                        if let Ok(state) = copy_op_state.lock() {
+                            if state.running {
+                                animation_state.smooth_progress(state.progress as f32 / 100.0, get_frame_time());
+                            }
+                        }
                         if let Some(dialog) = dialogs.last_mut() {
                             render_dialog(&ctx, dialog, &memories, selected_memory, &icon_cache, &copy_op_state, &placeholder, scroll_offset, &animation_state, &mut playtime_cache, &mut size_cache);
 
@@ -2389,30 +2410,6 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                             }
                         }
                     },
-                    DialogState::Closing => {
-                        // During closing, render both views to show the icon returning
-                        render_data_view(&ctx, selected_memory, &memories, &icon_cache, &storage_state, &placeholder, scroll_offset, &mut input_state, &mut animation_state, &mut playtime_cache, &mut size_cache);
-                        // Only render the icon during transition
-                        let memory_index = get_memory_index(selected_memory, scroll_offset);
-                        if let Some(mem) = memories.get(memory_index) {
-                            let icon = match icon_cache.get(&mem.id) {
-                                Some(icon) => icon,
-                                None => &placeholder,
-                            };
-
-                            let params = DrawTextureParams {
-                                dest_size: Some(Vec2 {x: TILE_SIZE, y: TILE_SIZE }),
-                                source: Some(Rect { x: 0.0, y: 0.0, h: icon.height(), w: icon.width() }),
-                                rotation: 0.0,
-                                flip_x: false,
-                                flip_y: false,
-                                pivot: None
-                            };
-
-                            let icon_pos = animation_state.get_dialog_transition_pos();
-                            draw_texture_ex(&icon, icon_pos.x, icon_pos.y, WHITE, params);
-                        }
-                    }
                 }
             },
         }
