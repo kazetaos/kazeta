@@ -613,6 +613,31 @@ fn draw_rounded_rect(x: f32, y: f32, w: f32, h: f32, color: Color) {
     draw_rectangle(x + 2.0, y + h - 1.0, w - 4.0, 1.0, color);
 }
 
+/// `draw_rounded_rect` with `hole` left out, itself a rectangle with stepped corners, drawn in pieces
+/// that do not overlap so a translucent color stays even. The hole must sit at least two pixels inside.
+fn draw_rounded_rect_around(x: f32, y: f32, w: f32, h: f32, hole: Rect, color: Color) {
+    let (x, y, w, h) = (x.round(), y.round(), w.round(), h.round());
+    let (hx, hy, hw, hh) = (hole.x.round(), hole.y.round(), hole.w.round(), hole.h.round());
+    // above and below the hole, with the outer stepped corners
+    draw_rectangle(x + 2.0, y, w - 4.0, 1.0, color);
+    draw_rectangle(x + 1.0, y + 1.0, w - 2.0, 1.0, color);
+    draw_rectangle(x, y + 2.0, w, hy - y - 2.0, color);
+    draw_rectangle(x, hy + hh, w, y + h - 2.0 - hy - hh, color);
+    draw_rectangle(x + 1.0, y + h - 2.0, w - 2.0, 1.0, color);
+    draw_rectangle(x + 2.0, y + h - 1.0, w - 4.0, 1.0, color);
+    // either side of it
+    draw_rectangle(x, hy, hx - x, hh, color);
+    draw_rectangle(hx + hw, hy, x + w - hx - hw, hh, color);
+    // the three pixels cut from each of the hole's corners
+    for (cx, dx) in [(hx, 1.0), (hx + hw - 1.0, -1.0)] {
+        for (cy, dy) in [(hy, 1.0), (hy + hh - 1.0, -1.0)] {
+            draw_rectangle(cx, cy, 1.0, 1.0, color);
+            draw_rectangle(cx + dx, cy, 1.0, 1.0, color);
+            draw_rectangle(cx, cy + dy, 1.0, 1.0, color);
+        }
+    }
+}
+
 /// A one pixel outline matching `draw_rounded_rect`
 fn draw_rounded_outline(x: f32, y: f32, w: f32, h: f32, color: Color) {
     let (x, y, w, h) = (x.round(), y.round(), w.round(), h.round());
@@ -640,17 +665,22 @@ fn draw_panel_filled(x: f32, y: f32, w: f32, h: f32, fill: Color, alpha: f32) {
 /// The selection cursor: a bar tinted with the background's current color and a pulsing white border,
 /// popping out a little when the selection moves
 fn draw_cursor(x: f32, y: f32, w: f32, h: f32, animation_state: &AnimationState, alpha: f32) {
-    draw_cursor_scaled(x, y, w, h, animation_state.get_cursor_scale(), animation_state, alpha);
+    draw_cursor_scaled(x, y, w, h, animation_state.get_cursor_scale(), None, animation_state, alpha);
 }
 
 /// The selection cursor at a given pop-out scale, 1.0 being at rest
-fn draw_cursor_scaled(x: f32, y: f32, w: f32, h: f32, scale: f32, animation_state: &AnimationState, alpha: f32) {
+/// The fill leaves out `hole`, a rectangle with stepped corners like `draw_rounded_rect`'s, when there is one.
+fn draw_cursor_scaled(x: f32, y: f32, w: f32, h: f32, scale: f32, hole: Option<Rect>, animation_state: &AnimationState, alpha: f32) {
     let grow_x = ((w * scale - w) / 2.0).min(6.0);
     let grow_y = ((h * scale - h) / 2.0).min(4.0);
     let (x, y, w, h) = (x - grow_x, y - grow_y, w + grow_x * 2.0, h + grow_y * 2.0);
     let pulse = animation_state.cursor_animation_time.sin() * 0.5 + 0.5;
     let accent = animation_state.accent;
-    draw_rounded_rect(x, y, w, h, Color { a: (0.5 + 0.12 * pulse) * alpha, ..accent });
+    let fill = Color { a: (0.5 + 0.12 * pulse) * alpha, ..accent };
+    match hole {
+        Some(hole) => draw_rounded_rect_around(x, y, w, h, hole, fill),
+        None => draw_rounded_rect(x, y, w, h, fill),
+    }
     let border = Color { a: (0.7 + 0.3 * pulse) * alpha, ..WHITE };
     draw_rounded_ring(x, y, w, h, border);
 }
@@ -912,12 +942,15 @@ fn draw_icon(icon: &Texture2D, x: f32, y: f32, size: f32, alpha: f32) {
     });
 }
 
-/// The cursor around a grid slot or storage button at `x`, `y`. It stays still behind a dialog, whose
-/// own cursor movements would otherwise make it pop as well
+/// The cursor around a grid slot or storage button at `x`, `y`. Its fill leaves out the slot, so the
+/// slot's own background stays behind the icon rather than the cursor's color, which would show
+/// through an icon's transparent parts. It stays still behind a dialog, whose own cursor movements
+/// would otherwise make it pop as well.
 fn draw_tile_cursor(x: f32, y: f32, behind_dialog: bool, animation_state: &AnimationState) {
     let scale = if behind_dialog { 1.0 } else { animation_state.get_cursor_scale() };
     let size = TILE_SIZE + TILE_CURSOR_MARGIN * 2.0;
-    draw_cursor_scaled(x - TILE_CURSOR_MARGIN, y - TILE_CURSOR_MARGIN, size, size, scale, animation_state, 1.0);
+    let slot = Rect::new(x - 2.0, y - 2.0, TILE_SIZE + 4.0, TILE_SIZE + 4.0);
+    draw_cursor_scaled(x - TILE_CURSOR_MARGIN, y - TILE_CURSOR_MARGIN, size, size, scale, Some(slot), animation_state, 1.0);
 }
 
 /// A button holding an arrow that switches between storage media. When focused the cursor goes behind
