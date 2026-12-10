@@ -1815,7 +1815,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
 
     loop {
         clear_background(BLACK);
-        let background_time = (get_time() - launcher_start_time) as f32;
+        let background_time = get_time() - launcher_start_time;
         if menu_reveal > 0.0 {
             background.draw(background_time, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32);
         }

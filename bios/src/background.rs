@@ -19,7 +19,9 @@ void main() {
 const FRAGMENT: &str = r#"#version 100
 precision mediump float;
 varying lowp vec2 uv;
-uniform float time;
+// where each moving part is in its cycle, each wrapped on its own so nothing ever jumps:
+// the rainbow in turns, the two bands of light and the ripple in radians
+uniform vec4 phase;
 uniform vec2 resolution;
 
 // keep in step with palette() in background.rs
@@ -39,20 +41,19 @@ float bayer4(vec2 a) {
 
 void main() {
     vec2 p = floor(uv * resolution);
-    float t = time;
 
     // the rainbow runs along the diagonal and drifts over time
-    float hue = t * HUE_SPEED + (p.x + p.y * 1.5) / resolution.x * HUE_SPAN;
+    float hue = phase.x + (p.x + p.y * 1.5) / resolution.x * HUE_SPAN;
     vec3 col = palette(hue);
 
     // broad, slow bands of light
-    float wave = sin(p.x * 0.011 + p.y * 0.006 + t * 0.30) + sin(p.y * 0.017 - p.x * 0.004 - t * 0.23);
+    float wave = sin(p.x * 0.011 + p.y * 0.006 + phase.y) + sin(p.y * 0.017 - p.x * 0.004 - phase.z);
     col += 0.035 * wave;
 
     // a ripple spreading from off screen
     vec2 origin = resolution * vec2(0.15, 1.1);
     // scaled before measuring, the squared distance in pixels overflows half precision floats
-    float ripple = 0.5 + 0.5 * sin(length((p - origin) * 0.045) - t * 1.4);
+    float ripple = 0.5 + 0.5 * sin(length((p - origin) * 0.045) - phase.w);
 
     // a checkerboard of faintly darker squares, fixed in place, deepened as the ripple passes
     vec2 square = floor(p / CHECKER_SIZE);
@@ -71,6 +72,9 @@ void main() {
 
 /// How far through the rainbow the background moves per second
 const HUE_SPEED: f32 = 0.012;
+/// How fast the two broad bands of light and the ripple move, in radians per second
+const BAND_SPEEDS: (f64, f64) = (0.30, 0.23);
+const RIPPLE_SPEED: f64 = 1.4;
 /// How much of the rainbow fits across the screen
 const HUE_SPAN: f32 = 0.2;
 /// Each color channel swings by `PALETTE_SWING` around `PALETTE_BASE`: the wider the swing, the more
@@ -90,7 +94,6 @@ pub struct Background {
 impl Background {
     pub fn new() -> Self {
         let fragment = FRAGMENT
-            .replace("HUE_SPEED", &format!("{:.4}", HUE_SPEED))
             .replace("HUE_SPAN", &format!("{:.4}", HUE_SPAN))
             .replace("PALETTE_BASE", &format!("{:.4}", PALETTE_BASE))
             .replace("PALETTE_SWING", &format!("{:.4}", PALETTE_SWING))
@@ -101,7 +104,7 @@ impl Background {
             ShaderSource::Glsl { vertex: VERTEX, fragment: &fragment },
             MaterialParams {
                 uniforms: vec![
-                    UniformDesc::new("time", UniformType::Float1),
+                    UniformDesc::new("phase", UniformType::Float4),
                     UniformDesc::new("resolution", UniformType::Float2),
                 ],
                 ..Default::default()
@@ -110,11 +113,18 @@ impl Background {
         Background { material }
     }
 
-    pub fn draw(&self, time: f32, width: f32, height: f32) {
-        // wrap the time so the shader's float precision holds up over long sessions;
-        // after a full turn of the rainbow the colors repeat, the waves jump once
-        let time = time % (1.0 / HUE_SPEED);
-        self.material.set_uniform("time", time);
+    /// `time` in seconds, kept in double precision: each moving part's position in its cycle is worked
+    /// out from it and wrapped separately, so the shader's floats stay small and precise however long
+    /// the bios runs, and every part carries on smoothly across its wrap
+    pub fn draw(&self, time: f64, width: f32, height: f32) {
+        let tau = std::f64::consts::TAU;
+        let phase = (
+            (time * HUE_SPEED as f64).rem_euclid(1.0) as f32,
+            (time * BAND_SPEEDS.0).rem_euclid(tau) as f32,
+            (time * BAND_SPEEDS.1).rem_euclid(tau) as f32,
+            (time * RIPPLE_SPEED).rem_euclid(tau) as f32,
+        );
+        self.material.set_uniform("phase", phase);
         self.material.set_uniform("resolution", (width, height));
         gl_use_material(&self.material);
         draw_rectangle(0.0, 0.0, width, height, WHITE);
@@ -122,10 +132,9 @@ impl Background {
     }
 
     /// The color of the middle of the screen at `time`, for tinting the UI to match
-    pub fn accent(time: f32) -> Color {
-        let time = time % (1.0 / HUE_SPEED);
+    pub fn accent(time: f64) -> Color {
         // hue at the screen's center: half of the diagonal term in the shader
-        let hue = time * HUE_SPEED + (0.5 + 0.5 * 1.5 * 360.0 / 640.0) * HUE_SPAN;
+        let hue = (time * HUE_SPEED as f64).rem_euclid(1.0) as f32 + (0.5 + 0.5 * 1.5 * 360.0 / 640.0) * HUE_SPAN;
         palette(hue)
     }
 }
