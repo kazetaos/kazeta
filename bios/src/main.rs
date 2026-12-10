@@ -1462,7 +1462,7 @@ fn render_main_menu(
     let items: Vec<MenuItem> = menu_options.iter().map(|option| MenuItem::new(option)).collect();
     draw_menu(ctx, &items, selected_option, MENU_START_Y, items.len(), animation_state, 0.0, alpha, true);
 
-    text_colored(ctx, "V2026.0", PADDING, SCREEN_HEIGHT as f32 - 12.0, with_alpha(TEXT_DIM_COLOR, alpha));
+    text_colored(ctx, "V2026.0", PADDING, SCREEN_HEIGHT as f32 - 12.0, with_alpha(WHITE, alpha));
 }
 
 fn render_display_menu(
