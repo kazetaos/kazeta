@@ -928,8 +928,6 @@ const FOOTER_HEIGHT: f32 = 40.0;
 const DIALOG_DIM_COLOR: Color = Color { r: 0.02, g: 0.01, b: 0.05, a: 0.75 };
 // the card is nearly opaque so the grid and background do not show through it
 const DIALOG_COLOR: Color = Color { r: 0.07, g: 0.07, b: 0.10, a: 0.97 };
-/// The storage switch buttons, opaque like the game icons so the cursor behind them does not tint them
-const STORAGE_BUTTON_COLOR: Color = Color { r: 0.07, g: 0.07, b: 0.10, a: 1.0 };
 
 fn calculate_icon_transition_positions(selected_memory: usize) -> (Vec2, Vec2) {
     let xp = (selected_memory % GRID_WIDTH) as f32;
@@ -960,18 +958,19 @@ fn draw_tile_cursor(x: f32, y: f32, behind_dialog: bool, animation_state: &Anima
     draw_cursor_scaled(x - TILE_CURSOR_MARGIN, y - TILE_CURSOR_MARGIN, size, size, scale, Some(slot), animation_state, 1.0);
 }
 
-/// A button holding an arrow that switches between storage media. When focused the cursor goes behind
-/// the button, so the button stays visible on top of it the way a game icon does
+/// A button holding an arrow that switches between storage media, filled like the other panels. When
+/// focused the cursor goes around the button, leaving out the button itself the way it does a game slot,
+/// so the button's translucent fill is not tinted by it
 fn draw_storage_arrow(x: f32, y: f32, dir: f32, enabled: bool, focused: bool, behind_dialog: bool, shake: f32, animation_state: &AnimationState) {
     let x = x + shake;
     let (bx, by, size) = (x - 2.0, y - 2.0, TILE_SIZE + 4.0);
     if focused {
         draw_tile_cursor(x, y, behind_dialog, animation_state);
         // no drop shadow here: it would darken one side of the cursor
-        draw_rounded_rect(bx, by, size, size, STORAGE_BUTTON_COLOR);
+        draw_rounded_rect(bx, by, size, size, PANEL_COLOR);
         draw_rounded_outline(bx, by, size, size, PANEL_BORDER_COLOR);
     } else {
-        draw_panel_filled(bx, by, size, size, STORAGE_BUTTON_COLOR, 1.0);
+        draw_panel(bx, by, size, size, 1.0);
     }
     // Centered in the button, which spans 2 pixels around the tile: the 8 pixel long arrow covers
     // columns 12 to 19 of the tile and its 15 pixel wide base rows 8 to 22. It bobs a pixel either way
@@ -979,7 +978,7 @@ fn draw_storage_arrow(x: f32, y: f32, dir: f32, enabled: bool, focused: bool, be
     let bob = if focused && enabled { arrow_bob(animation_state) - 1.0 } else { 0.0 };
     let base = Vec2::new(x + (TILE_SIZE - 1.0) / 2.0 - dir * 3.5, y + TILE_SIZE / 2.0 - 1.0);
     let fade = if enabled { 1.0 } else { 0.3 };
-    draw_pointer_arrow(base, Vec2::new(dir, 0.0), bob, fade, STORAGE_BUTTON_COLOR, animation_state, 1.0);
+    draw_pointer_arrow(base, Vec2::new(dir, 0.0), bob, fade, PANEL_COLOR, animation_state, 1.0);
 }
 
 fn render_data_view(
