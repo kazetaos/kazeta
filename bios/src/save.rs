@@ -11,6 +11,8 @@ use walkdir;
 use std::process::Command;
 use chrono::DateTime;
 
+use crate::profile;
+
 // Directories to exclude from size calculation and copying
 const EXCLUDED_DIRS: &[&str] = &[
     ".cache",
@@ -155,9 +157,9 @@ pub fn get_base_dir_from_drive_name(drive_name: &str) -> String {
 }
 
 pub fn get_save_dir_from_drive_name(drive_name: &str) -> String {
-    let base_dir = get_base_dir_from_drive_name(drive_name);
     if drive_name == "internal" || drive_name.is_empty() {
-        let save_dir = Path::new(&base_dir).join("saves/default");
+        // the saves of the active profile
+        let save_dir = profile::save_dir(&profile::active().name);
         if !save_dir.exists() {
             fs::create_dir_all(&save_dir).unwrap_or_else(|e| {
                 eprintln!("Failed to create save directory: {}", e);
@@ -165,6 +167,7 @@ pub fn get_save_dir_from_drive_name(drive_name: &str) -> String {
         }
         save_dir.to_string_lossy().into_owned()
     } else {
+        let base_dir = get_base_dir_from_drive_name(drive_name);
         let save_dir = Path::new(&base_dir).join("kazeta/saves");
         if !save_dir.exists() {
             fs::create_dir_all(&save_dir).unwrap_or_else(|e| {
@@ -320,6 +323,11 @@ pub fn get_save_details(drive_name: &str) -> io::Result<Vec<(String, String, Str
             .and_then(|n| n.to_str())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid filename"))?;
 
+        // a profile's icon is kept with its saves on internal storage
+        if drive_name == "internal" && file_name == profile::ICON_FILE {
+            continue;
+        }
+
         // Remove .tar extension if present
         let cart_id = if file_name.ends_with(".tar") {
             &file_name[..file_name.len() - 4]
@@ -366,13 +374,21 @@ pub fn delete_save(cart_id: &str, from_drive: &str) -> Result<(), String> {
         fs::remove_file(save_path_tar).map_err(|e| e.to_string())?;
     }
 
-    // Delete cache
+    // Delete cache, unless another profile still has save data for the game: the cache on internal
+    // storage is shared by all profiles
     let cache_path = Path::new(&from_cache).join(cart_id);
-    if cache_path.exists() {
+    if cache_path.exists() && !(from_drive == "internal" && any_profile_has_save(cart_id)) {
         fs::remove_dir_all(cache_path).map_err(|e| e.to_string())?;
     }
 
     Ok(())
+}
+
+/// Whether any profile has save data for a game on internal storage
+fn any_profile_has_save(cart_id: &str) -> bool {
+    fs::read_dir(get_kazeta_data_dir().join("saves"))
+        .map(|dirs| dirs.filter_map(|dir| dir.ok()).any(|dir| dir.path().join(cart_id).exists()))
+        .unwrap_or(false)
 }
 
 pub fn copy_save(cart_id: &str, from_drive: &str, to_drive: &str, progress: Arc<AtomicU16>) -> Result<(), String> {

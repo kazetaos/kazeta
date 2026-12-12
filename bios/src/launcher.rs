@@ -19,6 +19,7 @@ use chrono::{Local, SecondsFormat};
 use crate::mount::{self, Slot};
 use crate::save;
 use crate::power;
+use crate::profile;
 use crate::session::{self, RunningBios, RuntimeOptions, Session};
 use crate::signals;
 use crate::update;
@@ -682,7 +683,10 @@ fn run_cart(carts: Vec<PathBuf>, base_dir: &Path, session: &mut Option<Session>,
             dlc_dirs.push(&layer.dir);
         }
     }
-    let upper = base_dir.join("saves/default").join(&cart_id);
+    // the save data of the active profile
+    let profile = profile::active();
+    eprintln!("Playing as profile {}", profile.name);
+    let upper = base_dir.join("saves").join(&profile.name).join(&cart_id);
     // overlayfs' work directory; the mount helper needs it to be the user's. The old kazeta-mount
     // script created run/ as root: Kazeta OS removes it at boot (tmpfiles.d/kazeta.conf), elsewhere
     // it has to be removed by hand

@@ -11,9 +11,11 @@ use std::fs;
 use std::process;
 
 mod background;
+mod icons;
 mod launcher;
 mod mount;
 mod power;
+mod profile;
 mod save;
 mod session;
 mod signals;
@@ -141,6 +143,9 @@ enum Screen {
     CartSelect,
     Update,
     FadingOut,
+    Profiles,
+    ProfileEdit,
+    IconPicker,
 }
 
 /// A game that can be started with the inserted carts
@@ -722,6 +727,14 @@ impl<'a> MenuItem<'a> {
     }
 }
 
+/// The dot marking the item in use, like the display mode, at `x` in a row at `row_y` `row_height` tall
+fn draw_active_mark(x: f32, row_y: f32, row_height: f32, alpha: f32) {
+    const SIZE: f32 = 6.0;
+    let (x, y) = (x.round(), (row_y + (row_height - SIZE) / 2.0).round());
+    draw_rectangle(x + 1.0, y + 1.0, SIZE, SIZE, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.9 * alpha });
+    draw_rectangle(x, y, SIZE, SIZE, Color { a: alpha, ..WHITE });
+}
+
 /// A vertical menu in a panel centered on the screen, starting at `top`. At most `visible` items are
 /// shown, scrolled so the selection stays visible. `shake` moves the selected item sideways.
 fn draw_menu(
@@ -765,11 +778,7 @@ fn draw_menu(
         let baseline = text_baseline(ctx, row_y, MENU_ROW_HEIGHT);
         text_colored(ctx, &labels[i], label_x, baseline, with_alpha(color, alpha));
         if item.active {
-            let size = 6.0;
-            let mark_x = (x + MENU_PANEL_PADDING + 10.0 + offset).round();
-            let mark_y = (row_y + (MENU_ROW_HEIGHT - size) / 2.0).round();
-            draw_rectangle(mark_x + 1.0, mark_y + 1.0, size, size, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.9 * alpha });
-            draw_rectangle(mark_x, mark_y, size, size, Color { a: alpha, ..WHITE });
+            draw_active_mark(x + MENU_PANEL_PADDING + 10.0 + offset, row_y, MENU_ROW_HEIGHT, alpha);
         }
     }
 
@@ -791,13 +800,9 @@ fn format_size(mb: f32) -> String {
     }
 }
 
-/// Hours as a short play time
+/// Hours as a short play time, in hours even under an hour
 fn format_playtime(hours: f32) -> String {
-    if hours < 1.0 {
-        format!("{} MIN", (hours * 60.0).round() as u32)
-    } else {
-        format!("{:.1} H", hours)
-    }
+    format!("{:.1} H", hours)
 }
 
 #[derive(Clone, Debug)]
@@ -990,6 +995,7 @@ fn render_data_view(
     playtime_cache: &mut PlaytimeCache,
     size_cache: &mut SizeCache,
     behind_dialog: bool,
+    profile_name: &str,
 ) {
     const STORAGE_INFO_X: f32 = TILE_SIZE*2.0;
     const STORAGE_INFO_Y: f32 = 14.0;
@@ -1060,7 +1066,12 @@ fn render_data_view(
             );
 
             let media = &state.media[state.selected];
-            let name = media_label(&media.id);
+            // internal storage holds the saves of the active profile
+            let name = if media.id == "internal" {
+                format!("{}  /  {}", media_label(&media.id), profile_name)
+            } else {
+                media_label(&media.id)
+            };
             let name = fit_text(ctx, &name, STORAGE_INFO_WIDTH - 96.0);
             text_centered(ctx, &name, STORAGE_INFO_Y + 18.0, WHITE);
             text_centered(ctx, &format!("{} FREE", format_size(media.free as f32)), STORAGE_INFO_Y + 34.0, TEXT_DIM_COLOR);
@@ -1089,7 +1100,7 @@ fn render_data_view(
         let playtime = get_game_playtime(mem, playtime_cache);
         let size = get_game_size(mem, size_cache);
         text_colored(ctx, &fit_text(ctx, &desc, SCREEN_WIDTH as f32 - 2.0 * text_x), text_x, FOOTER_Y + 18.0, WHITE);
-        text_colored(ctx, &format!("{}  /  {} PLAYED", format_size(size), format_playtime(playtime)), text_x, FOOTER_Y + 34.0, TEXT_DIM_COLOR);
+        text_colored(ctx, &format!("{}  /  {}", format_size(size), format_playtime(playtime)), text_x, FOOTER_Y + 34.0, TEXT_DIM_COLOR);
     } else {
         let message = match input_state.ui_focus {
             UIFocus::Grid if memories.is_empty() => "NO SAVE DATA",
@@ -1268,7 +1279,7 @@ fn render_dialog(
             let text_x = DIALOG_X + DIALOG_ICON_INSET + TILE_SIZE + 14.0;
             let max_width = DIALOG_X + DIALOG_WIDTH - 14.0 - text_x;
             text_colored(ctx, &fit_text(ctx, &desc, max_width), text_x, DIALOG_Y + 28.0, WHITE);
-            text_colored(ctx, &format!("{}  /  {} PLAYED", format_size(size), format_playtime(playtime)), text_x, DIALOG_Y + 44.0, TEXT_DIM_COLOR);
+            text_colored(ctx, &format!("{}  /  {}", format_size(size), format_playtime(playtime)), text_x, DIALOG_Y + 44.0, TEXT_DIM_COLOR);
         }
         draw_rectangle(DIALOG_X + 12.0, DIALOG_Y + DIALOG_HEADER_HEIGHT, DIALOG_WIDTH - 24.0, 1.0, PANEL_BORDER_COLOR);
 
@@ -1485,6 +1496,581 @@ fn render_display_menu(
     draw_menu(ctx, &items, selected_option, MENU_START_Y, items.len(), animation_state, 0.0, 1.0, true);
 }
 
+/// An icon as a texture that keeps its pixels sharp when drawn larger than it is: icons are pixel art
+/// as often as not, and blur when filtered. Icons larger than the largest they are drawn at, which
+/// are only ever drawn smaller, stay filtered so they do not turn jagged.
+fn icon_texture(image: &Image) -> Texture2D {
+    let texture = Texture2D::from_image(image);
+    sharpen_icon(&texture);
+    texture
+}
+
+fn sharpen_icon(texture: &Texture2D) {
+    if texture.width() <= PROFILE_ICON_SIZE && texture.height() <= PROFILE_ICON_SIZE {
+        texture.set_filter(FilterMode::Nearest);
+    }
+}
+
+/// The profiles, with their icons ready to draw
+struct Profiles {
+    list: Vec<profile::Profile>,
+    /// the name of the active profile
+    active: String,
+    builtin: Vec<Texture2D>,
+    /// each profile's icon, by name, loaded from its own file even when it is a copy of a built-in
+    /// icon; a profile without one shows the gamepad
+    icons: HashMap<String, Texture2D>,
+}
+
+impl Profiles {
+    fn load() -> Self {
+        let builtin = icons::ICONS.iter()
+            .map(|icon| {
+                let texture = Texture2D::from_file_with_format(icon.png, Some(ImageFormat::Png));
+                texture.set_filter(FilterMode::Nearest);
+                texture
+            })
+            .collect();
+        let mut profiles = Profiles {
+            list: Vec::new(),
+            active: String::new(),
+            builtin,
+            icons: HashMap::new(),
+        };
+        profiles.reload();
+        profiles
+    }
+
+    /// Read the profiles again after they changed
+    fn reload(&mut self) {
+        self.list = profile::list();
+        self.active = profile::active().name;
+        self.icons.clear();
+        for p in &self.list {
+            let Ok(bytes) = fs::read(profile::icon_path(&p.name)) else {
+                continue;
+            };
+            if let Ok(image) = Image::from_file_with_format(&bytes, None) {
+                self.icons.insert(p.name.clone(), icon_texture(&image));
+            }
+        }
+    }
+
+    fn active(&self) -> &profile::Profile {
+        self.list.iter().find(|p| p.name == self.active).unwrap_or(&self.list[0])
+    }
+
+    fn active_index(&self) -> usize {
+        self.list.iter().position(|p| p.name == self.active).unwrap_or(0)
+    }
+
+    fn texture(&self, p: &profile::Profile) -> &Texture2D {
+        self.icons.get(&p.name).unwrap_or(&self.builtin[icons::GAMEPAD])
+    }
+}
+
+// the profile's icon shown at the bottom of the launcher screen, switched with left and right
+const PROFILE_CHIP_Y: f32 = 296.0;
+const PROFILE_CHIP_SIZE: f32 = TILE_SIZE + 12.0;
+const PROFILE_SWITCH_DURATION: f32 = 0.18;
+// how long the name of the profile switched to shows above its icon, the last part fading out
+const PROFILE_NAME_FLASH_DURATION: f32 = 1.2;
+const PROFILE_NAME_FADE_DURATION: f32 = 0.3;
+
+/// The active profile's icon on the launcher screen, with arrows either side, when there are
+/// profiles to switch between. `switched` is how long ago the profile was switched and `dir` which
+/// way, to slide the new one in and flash its name above it.
+fn render_profile_chip(
+    ctx: &DrawContext,
+    profiles: &Profiles,
+    switched: f32,
+    dir: f32,
+    animation_state: &AnimationState,
+    alpha: f32,
+) {
+    if alpha <= 0.0 || profiles.list.len() < 2 {
+        return;
+    }
+    let profile = profiles.active();
+    let icon = profiles.texture(profile);
+    let (y, size) = (PROFILE_CHIP_Y, PROFILE_CHIP_SIZE);
+    let x = ((SCREEN_WIDTH as f32 - size) / 2.0).round();
+    draw_panel(x, y, size, size, alpha);
+
+    // the new profile slides in from the side it was switched towards
+    let t = (switched / PROFILE_SWITCH_DURATION).clamp(0.0, 1.0);
+    let t = t * (2.0 - t);
+    let slide = (dir * 6.0 * (1.0 - t)).round();
+    let content_alpha = alpha * (0.25 + 0.75 * t);
+    draw_icon(icon, x + 6.0 + slide, y + 6.0, TILE_SIZE, content_alpha);
+
+    // its name shows above it for a moment, then fades out
+    let name_alpha = ((PROFILE_NAME_FLASH_DURATION - switched) / PROFILE_NAME_FADE_DURATION).clamp(0.0, 1.0);
+    if name_alpha > 0.0 {
+        let name = fit_text(ctx, &profile.name, SCREEN_WIDTH as f32 - 4.0 * PADDING);
+        text_centered(ctx, &name, y - 10.0, with_alpha(WHITE, alpha * name_alpha * t));
+    }
+
+    let bob = arrow_bob(animation_state);
+    let mid = y + (size / 2.0).floor();
+    draw_pointer_arrow(Vec2::new(x - 4.0, mid), Vec2::new(-1.0, 0.0), bob, 1.0, BLACK, animation_state, alpha);
+    draw_pointer_arrow(Vec2::new(x + size + 3.0, mid), Vec2::new(1.0, 0.0), bob, 1.0, BLACK, animation_state, alpha);
+}
+
+/// How visible the profile on the launcher screen is while the logo moves up to `logo_t`: it is gone
+/// by the time the logo is halfway
+fn launcher_chip_alpha(logo_alpha: f32, logo_t: f32) -> f32 {
+    logo_alpha * (1.0 - logo_t * 2.0).max(0.0)
+}
+
+/// The cursor around a slot `w` by `h` at `x`, `y`, leaving out the slot like `draw_tile_cursor`
+fn draw_slot_cursor(x: f32, y: f32, w: f32, h: f32, pop: bool, animation_state: &AnimationState, alpha: f32) {
+    let scale = if pop { animation_state.get_cursor_scale() } else { 1.0 };
+    let slot = Rect::new(x - 2.0, y - 2.0, w + 4.0, h + 4.0);
+    draw_cursor_scaled(x - TILE_CURSOR_MARGIN, y - TILE_CURSOR_MARGIN, w + TILE_CURSOR_MARGIN * 2.0, h + TILE_CURSOR_MARGIN * 2.0, scale, Some(slot), animation_state, alpha);
+}
+
+// the largest a profile's icon is drawn, in the editor
+const PROFILE_ICON_SIZE: f32 = 64.0;
+// the profiles screen: a row to create a new profile, then one for each profile, scrolling when there
+// are more than fit
+const PROFILE_LIST_TOP: f32 = 96.0;
+const PROFILE_VISIBLE_ROWS: usize = 5;
+
+/// How many rows the profiles screen has: the one to create a profile, then one for each profile
+fn profile_row_count(profiles: &Profiles) -> usize {
+    profiles.list.len() + 1
+}
+
+/// The profile of a row, which is `None` for the row to create a profile
+fn row_profile(profiles: &Profiles, index: usize) -> Option<&profile::Profile> {
+    index.checked_sub(1).and_then(|i| profiles.list.get(i))
+}
+
+/// The row of the profile at `index` in the list of profiles
+fn profile_row(index: usize) -> usize {
+    index + 1
+}
+
+/// A plus sign, centered on `center`, `size` pixels across with strokes `stroke` thick
+fn draw_plus(center: Vec2, size: f32, stroke: f32, color: Color) {
+    let (cx, cy) = (center.x.round(), center.y.round());
+    let half = (size / 2.0).round();
+    let half_stroke = (stroke / 2.0).round();
+    let shadow = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.9 * color.a };
+    for (offset, color) in [(1.0, shadow), (0.0, color)] {
+        draw_rectangle(cx - half + offset, cy - half_stroke + offset, size, stroke, color);
+        draw_rectangle(cx - half_stroke + offset, cy - half + offset, stroke, size, color);
+    }
+}
+
+fn render_profiles(
+    ctx: &DrawContext,
+    profiles: &Profiles,
+    selected: usize,
+    animation_state: &AnimationState,
+) {
+    draw_rectangle(0.0, 0.0, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32, UI_BG_COLOR);
+    draw_title(ctx, "PROFILES", 56.0, animation_state, 1.0);
+
+    let labels: Vec<&str> = (0..profile_row_count(profiles))
+        .map(|i| row_profile(profiles, i).map_or("NEW PROFILE", |p| p.name.as_str()))
+        .collect();
+    let draw_row_icon = |i: usize, x: f32, y: f32, alpha: f32| match row_profile(profiles, i) {
+        Some(p) => draw_icon(profiles.texture(p), x, y, TILE_SIZE, alpha),
+        None => {
+            let faint = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.14 * alpha };
+            draw_rounded_outline(x, y, TILE_SIZE, TILE_SIZE, faint);
+            let color = if i == selected { WHITE } else { TEXT_DIM_COLOR };
+            draw_plus(Vec2::new(x + TILE_SIZE / 2.0, y + TILE_SIZE / 2.0), 12.0, 2.0, with_alpha(color, alpha));
+        },
+    };
+    // as wide as the longest name a profile can have, the font's characters all being as wide
+    let longest_name = "W".repeat(profile::MAX_NAME_LEN);
+    let label_width = labels.iter().map(|label| text_width(ctx, label)).fold(text_width(ctx, &longest_name), f32::max);
+    let active = profile_row(profiles.active_index());
+    draw_icon_list(ctx, &labels, label_width, selected, Some(active), PROFILE_LIST_TOP, PROFILE_VISIBLE_ROWS, draw_row_icon, animation_state, 1.0);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ProfileDialogKind {
+    Main,
+    ConfirmDelete,
+    Error,
+}
+
+/// A card over the profiles screen with what can be done with a profile
+struct ProfileDialog {
+    kind: ProfileDialogKind,
+    desc: Option<String>,
+    options: Vec<DialogOption>,
+    selection: usize,
+    /// how many games the profile has save data for
+    saves: usize,
+    /// how long it has been open, to fade it in
+    shown: f32,
+}
+
+const PROFILE_DIALOG_FADE_DURATION: f32 = 0.12;
+
+fn dialog_option(text: &str, disabled: bool) -> DialogOption {
+    DialogOption { text: text.to_string(), value: text.to_string(), disabled }
+}
+
+fn create_profile_dialog(profiles: &Profiles, index: usize) -> ProfileDialog {
+    let profile = &profiles.list[index];
+    let active = profile.name == profiles.active;
+    let options = vec![
+        dialog_option("USE", active),
+        dialog_option("EDIT", false),
+        // the profile in use is not deleted from under its games; switch to another first
+        dialog_option("DELETE", active),
+        dialog_option("CANCEL", false),
+    ];
+    ProfileDialog {
+        kind: ProfileDialogKind::Main,
+        desc: None,
+        options,
+        selection: if active { 1 } else { 0 },
+        saves: profile::save_count(&profile.name),
+        shown: 0.0,
+    }
+}
+
+fn games_text(count: usize) -> String {
+    format!("{} GAME{}", count, if count == 1 { "" } else { "S" })
+}
+
+fn create_profile_delete_dialog(saves: usize) -> ProfileDialog {
+    let desc = if saves == 0 {
+        "DELETE THIS PROFILE?".to_string()
+    } else {
+        format!("DELETE THIS PROFILE AND ITS SAVE DATA FOR {}? THIS CANNOT BE UNDONE.", games_text(saves))
+    };
+    ProfileDialog {
+        kind: ProfileDialogKind::ConfirmDelete,
+        desc: Some(desc),
+        options: vec![dialog_option("DELETE", false), dialog_option("CANCEL", false)],
+        selection: 1,
+        saves,
+        shown: PROFILE_DIALOG_FADE_DURATION,
+    }
+}
+
+fn create_profile_error_dialog(message: String, saves: usize) -> ProfileDialog {
+    ProfileDialog {
+        kind: ProfileDialogKind::Error,
+        desc: Some(message),
+        options: vec![dialog_option("OK", false)],
+        selection: 0,
+        saves,
+        shown: PROFILE_DIALOG_FADE_DURATION,
+    }
+}
+
+/// The dialog's card, laid out like the save data card: the profile's icon and name in the header,
+/// then what it asks and its options
+fn render_profile_dialog(
+    ctx: &DrawContext,
+    dialog: &ProfileDialog,
+    profile: &profile::Profile,
+    icon: &Texture2D,
+    active: bool,
+    animation_state: &AnimationState,
+) {
+    const VISIBLE_OPTIONS: usize = 4;
+    const LINE_HEIGHT: f32 = 18.0;
+    let alpha = (dialog.shown / PROFILE_DIALOG_FADE_DURATION).clamp(0.0, 1.0);
+    draw_rectangle(0.0, 0.0, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32, with_alpha(DIALOG_DIM_COLOR, alpha));
+
+    let body_top = DIALOG_Y + DIALOG_HEADER_HEIGHT + 14.0;
+    let desc_lines = dialog.desc.as_ref()
+        .map(|desc| wrap_text(ctx, desc, DIALOG_WIDTH - 40.0))
+        .unwrap_or_default();
+    let menu_top = body_top + desc_lines.len() as f32 * LINE_HEIGHT + if desc_lines.is_empty() { 0.0 } else { 8.0 };
+    let shown = dialog.options.len().min(VISIBLE_OPTIONS);
+    let menu_bottom = menu_top + shown as f32 * MENU_ROW_HEIGHT + MENU_PANEL_PADDING * 2.0;
+    let height = menu_bottom + 10.0 - DIALOG_Y;
+    draw_panel_filled(DIALOG_X, DIALOG_Y, DIALOG_WIDTH, height, DIALOG_COLOR, alpha);
+
+    draw_icon(icon, DIALOG_X + DIALOG_ICON_INSET, DIALOG_Y + DIALOG_ICON_INSET, TILE_SIZE, alpha);
+    let text_x = DIALOG_X + DIALOG_ICON_INSET + TILE_SIZE + 14.0;
+    text_colored(ctx, &profile.name, text_x, DIALOG_Y + 28.0, with_alpha(WHITE, alpha));
+    let saves = format!("SAVE DATA FOR {}", games_text(dialog.saves));
+    let details = if active { format!("ACTIVE  /  {}", saves) } else { saves };
+    text_colored(ctx, &details, text_x, DIALOG_Y + 44.0, with_alpha(TEXT_DIM_COLOR, alpha));
+    draw_rectangle(DIALOG_X + 12.0, DIALOG_Y + DIALOG_HEADER_HEIGHT, DIALOG_WIDTH - 24.0, 1.0, with_alpha(PANEL_BORDER_COLOR, alpha));
+
+    for (i, line) in desc_lines.iter().enumerate() {
+        text_centered(ctx, line, body_top + 12.0 + i as f32 * LINE_HEIGHT, with_alpha(WHITE, alpha));
+    }
+    let items: Vec<MenuItem> = dialog.options.iter()
+        .map(|option| MenuItem { label: &option.text, disabled: option.disabled, active: false })
+        .collect();
+    let shake = if dialog.options[dialog.selection].disabled {
+        animation_state.calculate_shake_offset(ShakeTarget::Dialog)
+    } else {
+        0.0
+    };
+    draw_menu(ctx, &items, dialog.selection, menu_top, VISIBLE_OPTIONS, animation_state, shake, alpha, false);
+}
+
+/// The icon a profile is being given in the editor
+#[derive(Clone, Debug, PartialEq)]
+enum EditorIcon {
+    Builtin(usize),
+    /// the image the profile has now
+    Current,
+    /// a game's icon, by cart id
+    Game(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EditorFocus {
+    Icon,
+    /// a key of the keyboard, by row and the column it starts in
+    Key(usize, usize),
+}
+
+/// Creating or changing a profile: its icon and a name typed on the keyboard on screen
+struct ProfileEditor {
+    /// the name of the profile being changed, or `None` for a new profile
+    current: Option<String>,
+    name: String,
+    icon: EditorIcon,
+    focus: EditorFocus,
+    /// the key that had focus before the icon, to go back to
+    last_key: (usize, usize),
+    message: Option<&'static str>,
+}
+
+impl ProfileEditor {
+    fn new() -> Self {
+        ProfileEditor {
+            current: None,
+            name: String::new(),
+            icon: EditorIcon::Builtin(icons::GAMEPAD),
+            // on the A, below the digits
+            focus: EditorFocus::Key(1, 0),
+            last_key: (1, 0),
+            message: None,
+        }
+    }
+
+    fn edit(p: &profile::Profile) -> Self {
+        ProfileEditor {
+            current: Some(p.name.clone()),
+            // in capitals, like the keyboard types
+            name: p.name.to_uppercase(),
+            // whatever icon it has, even one copied from a built-in icon
+            icon: EditorIcon::Current,
+            // on the A, below the digits, like a new profile
+            focus: EditorFocus::Key(1, 0),
+            last_key: (1, 0),
+            message: None,
+        }
+    }
+
+    fn texture<'a>(&self, profiles: &'a Profiles, icon_cache: &'a HashMap<String, Texture2D>, placeholder: &'a Texture2D) -> &'a Texture2D {
+        match &self.icon {
+            EditorIcon::Builtin(i) => &profiles.builtin[*i],
+            EditorIcon::Current => self.current.as_ref().and_then(|name| profiles.icons.get(name)).unwrap_or(&profiles.builtin[icons::GAMEPAD]),
+            EditorIcon::Game(id) => icon_cache.get(id).unwrap_or(placeholder),
+        }
+    }
+}
+
+// the keyboard on screen: the digits along the top as on a real keyboard, then the letters, then keys
+// to delete a character and to save
+const KEYBOARD_ROWS: [&str; 4] = ["1234567890", "ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ"];
+const KEYBOARD_COLUMNS: usize = 10;
+const KEY_WIDTH: f32 = 26.0;
+const KEY_HEIGHT: f32 = 24.0;
+const KEY_GAP: f32 = 4.0;
+const KEYBOARD_Y: f32 = 182.0;
+const KEYBOARD_WIDTH: f32 = KEYBOARD_COLUMNS as f32 * (KEY_WIDTH + KEY_GAP) - KEY_GAP;
+// the icon and the name field above the keyboard
+const EDITOR_ROW_Y: f32 = 82.0;
+const EDITOR_FIELD_WIDTH: f32 = 232.0;
+const EDITOR_FIELD_HEIGHT: f32 = 28.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Key {
+    Char(char),
+    Delete,
+    Save,
+}
+
+/// The key at a row and column, and the columns it spans: the last row ends with two wide keys
+fn keyboard_key(row: usize, col: usize) -> (Key, usize, usize) {
+    let chars: Vec<char> = KEYBOARD_ROWS[row].chars().collect();
+    if col < chars.len() {
+        (Key::Char(chars[col]), col, 1)
+    } else if col < chars.len() + 2 {
+        (Key::Delete, chars.len(), 2)
+    } else {
+        (Key::Save, chars.len() + 2, 2)
+    }
+}
+
+fn key_rect(row: usize, col: usize) -> Rect {
+    let (_, start, span) = keyboard_key(row, col);
+    let x0 = ((SCREEN_WIDTH as f32 - KEYBOARD_WIDTH) / 2.0).round();
+    Rect::new(
+        x0 + start as f32 * (KEY_WIDTH + KEY_GAP),
+        KEYBOARD_Y + row as f32 * (KEY_HEIGHT + KEY_GAP),
+        span as f32 * (KEY_WIDTH + KEY_GAP) - KEY_GAP,
+        KEY_HEIGHT,
+    )
+}
+
+fn render_profile_editor(ctx: &DrawContext, editor: &ProfileEditor, icon: &Texture2D, animation_state: &AnimationState) {
+    draw_rectangle(0.0, 0.0, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32, UI_BG_COLOR);
+    let title = if editor.current.is_some() { "EDIT PROFILE" } else { "NEW PROFILE" };
+    draw_title(ctx, title, 48.0, animation_state, 1.0);
+
+    // the icon, which opens the icon picker, and the name beside it
+    let group_width = PROFILE_ICON_SIZE + 18.0 + EDITOR_FIELD_WIDTH;
+    let icon_x = ((SCREEN_WIDTH as f32 - group_width) / 2.0).round();
+    let icon_y = EDITOR_ROW_Y;
+    if editor.focus == EditorFocus::Icon {
+        draw_slot_cursor(icon_x, icon_y, PROFILE_ICON_SIZE, PROFILE_ICON_SIZE, true, animation_state, 1.0);
+    }
+    draw_rounded_rect(icon_x - 2.0, icon_y - 2.0, PROFILE_ICON_SIZE + 4.0, PROFILE_ICON_SIZE + 4.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 });
+    draw_icon(icon, icon_x, icon_y, PROFILE_ICON_SIZE, 1.0);
+
+    let field_x = icon_x + PROFILE_ICON_SIZE + 18.0 + animation_state.calculate_shake_offset(ShakeTarget::Dialog);
+    let field_y = icon_y + 18.0;
+    let label = if editor.focus == EditorFocus::Icon { "CHANGE ICON" } else { "NAME" };
+    text_colored(ctx, label, field_x, icon_y + 8.0, WHITE);
+    draw_panel(field_x, field_y, EDITOR_FIELD_WIDTH, EDITOR_FIELD_HEIGHT, 1.0);
+    let baseline = text_baseline(ctx, field_y, EDITOR_FIELD_HEIGHT);
+    text_colored(ctx, &editor.name, field_x + 10.0, baseline, WHITE);
+    // a blinking caret where the next character goes, while there is room for one
+    if editor.name.len() < profile::MAX_NAME_LEN && get_time() % 1.0 < 0.6 {
+        let caret_x = field_x + 10.0 + text_width(ctx, &editor.name) + if editor.name.is_empty() { 0.0 } else { 1.0 };
+        draw_rectangle(caret_x.round() + 1.0, baseline + 3.0, 7.0, 2.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.9 });
+        draw_rectangle(caret_x.round(), baseline + 2.0, 7.0, 2.0, animation_state.accent);
+        draw_rectangle(caret_x.round(), baseline + 2.0, 7.0, 1.0, WHITE);
+    }
+    let count = format!("{}/{}", editor.name.len(), profile::MAX_NAME_LEN);
+    text_colored(ctx, &count, field_x + EDITOR_FIELD_WIDTH - text_width(ctx, &count), field_y + EDITOR_FIELD_HEIGHT + 14.0, WHITE);
+    if let Some(message) = editor.message {
+        text_colored(ctx, message, field_x, field_y + EDITOR_FIELD_HEIGHT + 14.0, Color { r: 1.0, g: 0.45, b: 0.45, a: 1.0 });
+    }
+
+    // the keyboard in a panel of its own
+    let x0 = ((SCREEN_WIDTH as f32 - KEYBOARD_WIDTH) / 2.0).round();
+    let rows = KEYBOARD_ROWS.len() as f32;
+    draw_panel(x0 - 10.0, KEYBOARD_Y - 10.0, KEYBOARD_WIDTH + 20.0, rows * (KEY_HEIGHT + KEY_GAP) - KEY_GAP + 20.0, 1.0);
+    for row in 0..KEYBOARD_ROWS.len() {
+        let mut col = 0;
+        while col < KEYBOARD_COLUMNS {
+            let (key, start, span) = keyboard_key(row, col);
+            let rect = key_rect(row, col);
+            let focused = editor.focus == EditorFocus::Key(row, start);
+            if focused {
+                draw_cursor(rect.x, rect.y, rect.w, rect.h, animation_state, 1.0);
+            } else {
+                draw_rounded_rect(rect.x, rect.y, rect.w, rect.h, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.06 });
+                draw_rounded_outline(rect.x, rect.y, rect.w, rect.h, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.08 });
+            }
+            let label = match key {
+                Key::Char(c) => c.to_string(),
+                Key::Delete => "DEL".to_string(),
+                Key::Save => "SAVE".to_string(),
+            };
+            text_colored(ctx, &label, rect.x + ((rect.w - text_width(ctx, &label)) / 2.0).round(), text_baseline(ctx, rect.y, rect.h), WHITE);
+            col = start + span;
+        }
+    }
+}
+
+/// An icon that can be chosen for a profile
+#[derive(Clone, Debug)]
+enum PickerItem {
+    Builtin(usize),
+    /// a game's icon from the cache: its cart id and the game's name
+    Game(String, String),
+}
+
+/// The built-in icons, then the icons of the games played on this system, by name
+fn picker_items() -> Vec<PickerItem> {
+    let mut games: Vec<PickerItem> = fs::read_dir(save::get_kazeta_data_dir().join("cache"))
+        .map(|entries| {
+            entries.filter_map(|entry| entry.ok())
+                .filter(|entry| entry.path().join("icon.png").is_file())
+                .map(|entry| {
+                    let id = entry.file_name().to_string_lossy().into_owned();
+                    let name = save::get_attribute(&entry.path().join("metadata.kzi"), "Name").unwrap_or_default();
+                    let name = if name.trim().is_empty() { id.clone() } else { name.trim().to_string() };
+                    PickerItem::Game(id, name)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    games.sort_by_key(|item| match item {
+        PickerItem::Game(_, name) => name.to_lowercase(),
+        PickerItem::Builtin(_) => String::new(),
+    });
+    (0..icons::ICONS.len()).map(PickerItem::Builtin).chain(games).collect()
+}
+
+fn render_icon_picker(
+    ctx: &DrawContext,
+    items: &[PickerItem],
+    selected: usize,
+    scroll_offset: usize,
+    profiles: &Profiles,
+    icon_cache: &HashMap<String, Texture2D>,
+    placeholder: &Texture2D,
+    animation_state: &AnimationState,
+) {
+    const HEADER_X: f32 = TILE_SIZE * 2.0;
+    const HEADER_Y: f32 = 14.0;
+    const HEADER_HEIGHT: f32 = 40.0;
+    draw_rectangle(0.0, 0.0, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32, UI_BG_COLOR);
+    draw_panel(HEADER_X, HEADER_Y, SCREEN_WIDTH as f32 - HEADER_X * 2.0, HEADER_HEIGHT, 1.0);
+    text_centered(ctx, "CHOOSE AN ICON", text_baseline(ctx, HEADER_Y, HEADER_HEIGHT), WHITE);
+
+    let first = scroll_offset * GRID_WIDTH;
+    for slot in 0..GRID_WIDTH * GRID_HEIGHT {
+        let (x, y) = (slot % GRID_WIDTH, slot / GRID_WIDTH);
+        let px = pixel_pos(x as f32);
+        let py = pixel_pos(y as f32) + GRID_OFFSET;
+        let item = items.get(first + slot);
+        if item.is_some() {
+            draw_rounded_rect(px - 2.0, py - 2.0, TILE_SIZE + 4.0, TILE_SIZE + 4.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 });
+        } else {
+            draw_rounded_rect(px - 2.0, py - 2.0, TILE_SIZE + 4.0, TILE_SIZE + 4.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.3 });
+            draw_rounded_outline(px - 2.0, py - 2.0, TILE_SIZE + 4.0, TILE_SIZE + 4.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.06 });
+        }
+        if first + slot == selected {
+            draw_tile_cursor(px, py, false, animation_state);
+        }
+        let texture = match item {
+            Some(PickerItem::Builtin(i)) => &profiles.builtin[*i],
+            Some(PickerItem::Game(id, _)) => icon_cache.get(id).unwrap_or(placeholder),
+            None => continue,
+        };
+        draw_icon(texture, px, py, TILE_SIZE, 1.0);
+    }
+
+    draw_panel(PADDING, FOOTER_Y, SCREEN_WIDTH as f32 - PADDING * 2.0, FOOTER_HEIGHT, 1.0);
+    let text_x = PADDING + 12.0;
+    let (name, kind) = match items.get(selected) {
+        Some(PickerItem::Builtin(i)) => (icons::ICONS[*i].name.to_string(), "BUILT-IN ICON"),
+        Some(PickerItem::Game(_, name)) => (name.clone(), "GAME ICON"),
+        None => (String::new(), ""),
+    };
+    text_colored(ctx, &fit_text(ctx, &name, SCREEN_WIDTH as f32 - 2.0 * text_x), text_x, FOOTER_Y + 18.0, WHITE);
+    text_colored(ctx, kind, text_x, FOOTER_Y + 34.0, TEXT_DIM_COLOR);
+
+    let grid_top = GRID_OFFSET + PADDING - 2.0;
+    let grid_bottom = grid_top + GRID_HEIGHT as f32 * (TILE_SIZE + PADDING) - PADDING + 4.0;
+    draw_scroll_arrows(grid_top, grid_bottom, scroll_offset > 0, first + GRID_WIDTH * GRID_HEIGHT < items.len(), animation_state, 1.0);
+}
+
 /// Hand a game's carts to the launcher, which starts it while the bios shows that it is starting,
 /// and stops the bios once the game shows a window
 fn hand_over_cart(cart: &InsertedCart) -> bool {
@@ -1535,6 +2121,67 @@ fn menu_reveal_progress(reveal: f32) -> (f32, f32) {
     (logo_t, text_alpha)
 }
 
+// a list of rows, each an icon and a label, in a panel: the carts to choose from and the profiles
+const ICON_LIST_ROW_HEIGHT: f32 = 40.0;
+const ICON_LIST_ICON_GAP: f32 = 12.0;
+const ICON_LIST_ROW_PADDING: f32 = 10.0;
+
+/// A list of rows, each an icon and a label, in a panel centered on the screen starting at `top`. At
+/// most `visible` rows are shown, scrolled so the selection stays visible. The panel has room for
+/// labels `label_width` wide, and longer ones are shortened. `marked` is the row marked as the one in
+/// use, like the display mode in the display menu, if any. `draw_row_icon` draws the icon of the row
+/// at an index, `TILE_SIZE` across at a position, with an alpha.
+fn draw_icon_list(
+    ctx: &DrawContext,
+    labels: &[&str],
+    label_width: f32,
+    selected: usize,
+    marked: Option<usize>,
+    top: f32,
+    visible: usize,
+    draw_row_icon: impl Fn(usize, f32, f32, f32),
+    animation_state: &AnimationState,
+    alpha: f32,
+) {
+    if alpha <= 0.0 || labels.is_empty() {
+        return;
+    }
+
+    let shown = visible.min(labels.len());
+    let first = selected.saturating_sub(shown - 1).min(labels.len() - shown);
+    // room for the mark before the icons, when a row is marked
+    let mark_space = if marked.is_some() { 14.0 } else { 0.0 };
+    let max_text_width = SCREEN_WIDTH as f32 - 8.0 * PADDING - mark_space - TILE_SIZE - ICON_LIST_ICON_GAP;
+    let label_width = label_width.min(max_text_width);
+    let labels: Vec<String> = labels.iter().map(|label| fit_text(ctx, label, label_width)).collect();
+    let width = (ICON_LIST_ROW_PADDING * 2.0 + mark_space + TILE_SIZE + ICON_LIST_ICON_GAP + label_width + 24.0 + MENU_PANEL_PADDING * 2.0).round();
+    let x = ((SCREEN_WIDTH as f32 - width) / 2.0).round();
+    let height = shown as f32 * ICON_LIST_ROW_HEIGHT + MENU_PANEL_PADDING * 2.0;
+    draw_panel(x, top, width, height, alpha);
+
+    for (row, i) in (first..first + shown).enumerate() {
+        let row_y = top + MENU_PANEL_PADDING + row as f32 * ICON_LIST_ROW_HEIGHT;
+        let row_x = x + MENU_PANEL_PADDING;
+
+        if i == selected {
+            draw_cursor(row_x, row_y, width - MENU_PANEL_PADDING * 2.0, ICON_LIST_ROW_HEIGHT, animation_state, alpha);
+        }
+
+        if marked == Some(i) {
+            draw_active_mark(row_x + ICON_LIST_ROW_PADDING, row_y, ICON_LIST_ROW_HEIGHT, alpha);
+        }
+        let icon_x = row_x + ICON_LIST_ROW_PADDING + mark_space;
+        let icon_y = row_y + (ICON_LIST_ROW_HEIGHT - TILE_SIZE) / 2.0;
+        draw_row_icon(i, icon_x, icon_y, alpha);
+
+        let color = if i == selected { WHITE } else { Color { r: 0.85, g: 0.85, b: 0.9, a: 1.0 } };
+        text_colored(ctx, &labels[i], icon_x + TILE_SIZE + ICON_LIST_ICON_GAP, text_baseline(ctx, row_y, ICON_LIST_ROW_HEIGHT), with_alpha(color, alpha));
+    }
+
+    // arrows above and below the panel when it scrolls
+    draw_scroll_arrows(top, top + height, first > 0, first + shown < labels.len(), animation_state, alpha);
+}
+
 fn render_cart_select(
     ctx: &DrawContext,
     carts: &[InsertedCart],
@@ -1547,51 +2194,20 @@ fn render_cart_select(
     // clear of the logo, which ends around y 80, with room for the arrow that shows when the list is
     // scrolled
     const MENU_START_Y: f32 = 112.0;
-    const MENU_OPTION_HEIGHT: f32 = 40.0;
-    const ICON_SIZE: f32 = 32.0;
-    const ICON_GAP: f32 = 12.0;
-    const ROW_PADDING: f32 = 10.0;
     // as many as fit with the arrow below them still clear of the bottom of the screen: the panel
     // ends at y 324 and the arrow bobs down to 335
     const VISIBLE_OPTIONS: usize = 5;
 
-    if alpha <= 0.0 || carts.is_empty() {
-        return;
-    }
+    // room for the narrowest names to sit in a panel 260 pixels wide
+    const MIN_LABEL_WIDTH: f32 = 260.0 - 2.0 * (ICON_LIST_ROW_PADDING + MENU_PANEL_PADDING) - TILE_SIZE - ICON_LIST_ICON_GAP - 24.0;
 
-    // scroll so the selected option stays visible
-    let shown = VISIBLE_OPTIONS.min(carts.len());
-    let first = selected_option.saturating_sub(shown - 1).min(carts.len() - shown);
-    let max_text_width = SCREEN_WIDTH as f32 - 8.0 * PADDING - ICON_SIZE - ICON_GAP;
-    let labels: Vec<String> = carts.iter().map(|cart| fit_text(ctx, &cart.name, max_text_width)).collect();
-
-    // all entries count for the width so the panel does not change while scrolling
-    let widest = labels.iter().map(|label| text_width(ctx, label)).fold(0.0, f32::max);
-    let width = (ROW_PADDING * 2.0 + ICON_SIZE + ICON_GAP + widest + 24.0 + MENU_PANEL_PADDING * 2.0).max(260.0).round();
-    let x = ((SCREEN_WIDTH as f32 - width) / 2.0).round();
-    let height = shown as f32 * MENU_OPTION_HEIGHT + MENU_PANEL_PADDING * 2.0;
-    draw_panel(x, MENU_START_Y, width, height, alpha);
-
-    for (row, i) in (first..first + shown).enumerate() {
-        let cart = &carts[i];
-        let row_y = MENU_START_Y + MENU_PANEL_PADDING + row as f32 * MENU_OPTION_HEIGHT;
-        let row_x = x + MENU_PANEL_PADDING;
-
-        if i == selected_option {
-            draw_cursor(row_x, row_y, width - MENU_PANEL_PADDING * 2.0, MENU_OPTION_HEIGHT, animation_state, alpha);
-        }
-
-        let icon = cart_icons.get(&cart.path).unwrap_or(placeholder);
-        let icon_x = row_x + ROW_PADDING;
-        let icon_y = row_y + (MENU_OPTION_HEIGHT - ICON_SIZE) / 2.0;
-        draw_icon(icon, icon_x, icon_y, ICON_SIZE, alpha);
-
-        let color = if i == selected_option { WHITE } else { Color { r: 0.85, g: 0.85, b: 0.9, a: 1.0 } };
-        text_colored(ctx, &labels[i], icon_x + ICON_SIZE + ICON_GAP, text_baseline(ctx, row_y, MENU_OPTION_HEIGHT), with_alpha(color, alpha));
-    }
-
-    // arrows above and below the panel when it scrolls
-    draw_scroll_arrows(MENU_START_Y, MENU_START_Y + height, first > 0, first + shown < carts.len(), animation_state, alpha);
+    let labels: Vec<&str> = carts.iter().map(|cart| cart.name.as_str()).collect();
+    // all names count for the width so the panel does not change while scrolling
+    let widest = labels.iter().map(|label| text_width(ctx, label)).fold(MIN_LABEL_WIDTH, f32::max);
+    let draw_row_icon = |i: usize, x: f32, y: f32, alpha: f32| {
+        draw_icon(cart_icons.get(&carts[i].path).unwrap_or(placeholder), x, y, TILE_SIZE, alpha);
+    };
+    draw_icon_list(ctx, &labels, widest, selected_option, None, MENU_START_Y, VISIBLE_OPTIONS, draw_row_icon, animation_state, alpha);
 }
 
 /// The update screen: a title and the update's name, then either the options or a progress bar.
@@ -1679,11 +2295,24 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
     let mut animation_state = AnimationState::new();
 
     // Screen state
-    const MAIN_MENU_OPTIONS: [&str; 2] = ["DATA", "DISPLAY"];
+    const MAIN_MENU_OPTIONS: [&str; 3] = ["DATA", "PROFILES", "DISPLAY"];
     let mut current_screen = Screen::Launcher;
     let mut main_menu_selection: usize = 0;
     let mut display_menu_selection: usize = 0;
     let mut active_resolution: usize = load_resolution_setting();
+
+    // profiles: the one in use is switched from the main menu, and managed on the profiles screen
+    let mut profiles = Profiles::load();
+    // the selected row, the first being the one to create a profile
+    let mut profile_selection: usize = 0;
+    let mut profile_dialog: Option<ProfileDialog> = None;
+    let mut profile_editor = ProfileEditor::new();
+    let mut picker_list: Vec<PickerItem> = Vec::new();
+    let mut picker_selection: usize = 0;
+    let mut picker_scroll: usize = 0;
+    // how long ago the profile was switched from the main menu, and which way
+    let mut profile_switched: f32 = PROFILE_NAME_FLASH_DURATION;
+    let mut profile_switch_dir: f32 = 0.0;
 
     // Launcher screen state
     const LOGO_FADE_IN_DURATION: f64 = 0.5;
@@ -1823,6 +2452,9 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
         }
 
         let mut action_dialog_id = String::new();
+        // the active profile changed, so the save data shown is another profile's
+        let mut profile_changed = false;
+        profile_switched = (profile_switched + get_frame_time()).min(PROFILE_NAME_FLASH_DURATION);
         let mut action_option_value = String::new();
 
         // Update input state from both keyboard and controller
@@ -1891,6 +2523,25 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                     draw_logo(&logo, position.x, position.y, logo_alpha);
                 } else {
                     draw_logo(&logo, LOGO_X, logo_center_y, logo_alpha);
+                    render_profile_chip(&ctx, &profiles, profile_switched, profile_switch_dir, &animation_state, logo_alpha);
+                }
+
+                // left and right switch the profile games are played with
+                let switch = input_state.left || input_state.right || input_state.prev || input_state.next;
+                if switch && !woken && profiles.list.len() > 1 {
+                    let count = profiles.list.len();
+                    let forward = input_state.right || input_state.next;
+                    let current = profiles.active_index();
+                    let next = if forward { (current + 1) % count } else { (current + count - 1) % count };
+                    let name = profiles.list[next].name.clone();
+                    if let Err(e) = profile::set_active(&name) {
+                        eprintln!("Failed to switch to profile {}: {}", name, e);
+                    }
+                    profiles.active = name;
+                    profile_changed = true;
+                    profile_switched = 0.0;
+                    profile_switch_dir = if forward { 1.0 } else { -1.0 };
+                    sound_effects.play_cursor_move();
                 }
 
                 // show the logo for a minimum time at startup before starting an inserted cart
@@ -1948,6 +2599,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                 draw_rectangle(0.0, 0.0, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32,
                     Color { a: 1.0 - logo_t * (1.0 - UI_BG_COLOR.a), ..UI_BG_COLOR });
                 render_main_menu(&ctx, &MAIN_MENU_OPTIONS, main_menu_selection, &animation_state, text_alpha);
+                render_profile_chip(&ctx, &profiles, profile_switched, profile_switch_dir, &animation_state, launcher_chip_alpha(logo_alpha, logo_t));
                 let logo_y = logo_center_y + (LOGO_MENU_Y - logo_center_y) * logo_t;
                 draw_logo(&logo, LOGO_X, logo_y, logo_alpha);
 
@@ -1981,10 +2633,11 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                 cart_selection = cart_selection.min(cart_select_list.len().saturating_sub(1));
                 for cart in &cart_select_list {
                     if let (Some(icon), false) = (&cart.icon, cart_icons.contains_key(&cart.path)) {
-                        cart_icons.insert(cart.path.clone(), Texture2D::from_image(icon));
+                        cart_icons.insert(cart.path.clone(), icon_texture(icon));
                     }
                 }
                 render_cart_select(&ctx, &cart_select_list, cart_selection, &cart_icons, &placeholder, &animation_state, text_alpha);
+                render_profile_chip(&ctx, &profiles, profile_switched, profile_switch_dir, &animation_state, launcher_chip_alpha(logo_alpha, logo_t));
                 let logo_y = logo_center_y + (LOGO_MENU_Y - logo_center_y) * logo_t;
                 draw_logo(&logo, LOGO_X, logo_y, logo_alpha);
 
@@ -2059,6 +2712,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                 let name = (!choosing).then(|| update::deployment_name(&update_path));
                 let progress = progress.map(|progress| animation_state.smooth_progress(progress, get_frame_time()));
                 render_update(&ctx, title, name.as_deref(), &options, update_selection, progress, &animation_state, text_alpha);
+                render_profile_chip(&ctx, &profiles, profile_switched, profile_switch_dir, &animation_state, launcher_chip_alpha(logo_alpha, logo_t));
                 let logo_y = logo_center_y + (LOGO_MENU_Y - logo_center_y) * logo_t;
                 draw_logo(&logo, LOGO_X, logo_y, logo_alpha);
 
@@ -2118,6 +2772,8 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                     let elapsed = get_time() - start_time;
                     let fade_progress = (elapsed / FADE_DURATION).min(1.0) as f32;
                     draw_logo(&logo, LOGO_X, logo_center_y, logo_alpha * (1.0 - fade_progress));
+                    // the game starts with this profile, so it stays until the logo is gone
+                    render_profile_chip(&ctx, &profiles, profile_switched, profile_switch_dir, &animation_state, logo_alpha * (1.0 - fade_progress));
 
                     // once faded out and lingered, the logo breathes until the game shows a window
                     // and the launcher stops the bios
@@ -2156,6 +2812,12 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                             sound_effects.play_select();
                         },
                         1 => {
+                            current_screen = Screen::Profiles;
+                            profile_selection = profile_row(profiles.active_index());
+                            profile_dialog = None;
+                            sound_effects.play_select();
+                        },
+                        2 => {
                             current_screen = Screen::Display;
                             display_menu_selection = active_resolution;
                             sound_effects.play_select();
@@ -2195,6 +2857,279 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                     sound_effects.play_back();
                 }
             },
+            Screen::Profiles => {
+                let count = profile_row_count(&profiles);
+                profile_selection = profile_selection.min(count - 1);
+                render_profiles(&ctx, &profiles, profile_selection, &animation_state);
+
+                // what was chosen in the dialog, acted on once it is no longer borrowed
+                let mut dialog_choice: Option<(ProfileDialogKind, String, usize)> = None;
+                if let Some(dialog) = profile_dialog.as_mut() {
+                    dialog.shown += get_frame_time();
+                    let selected = row_profile(&profiles, profile_selection).expect("a dialog is only open on a profile's row");
+                    render_profile_dialog(&ctx, dialog, selected, profiles.texture(selected), selected.name == profiles.active, &animation_state);
+
+                    let count = dialog.options.len();
+                    if input_state.up {
+                        dialog.selection = (dialog.selection + count - 1) % count;
+                        animation_state.trigger_transition();
+                        sound_effects.play_cursor_move();
+                    } else if input_state.down {
+                        dialog.selection = (dialog.selection + 1) % count;
+                        animation_state.trigger_transition();
+                        sound_effects.play_cursor_move();
+                    } else if input_state.select {
+                        let option = &dialog.options[dialog.selection];
+                        if option.disabled {
+                            animation_state.trigger_dialog_shake();
+                            sound_effects.play_reject();
+                        } else {
+                            dialog_choice = Some((dialog.kind, option.value.clone(), dialog.saves));
+                        }
+                    } else if input_state.back {
+                        dialog_choice = Some((dialog.kind, "CANCEL".to_string(), dialog.saves));
+                    }
+                } else {
+                    let moved = if input_state.up && profile_selection > 0 {
+                        profile_selection -= 1;
+                        true
+                    } else if input_state.down && profile_selection + 1 < count {
+                        profile_selection += 1;
+                        true
+                    } else {
+                        false
+                    };
+                    if moved {
+                        animation_state.trigger_transition();
+                        sound_effects.play_cursor_move();
+                    }
+
+                    if input_state.select {
+                        if profile_selection > 0 {
+                            profile_dialog = Some(create_profile_dialog(&profiles, profile_selection - 1));
+                        } else {
+                            profile_editor = ProfileEditor::new();
+                            current_screen = Screen::ProfileEdit;
+                        }
+                        sound_effects.play_select();
+                    } else if input_state.back {
+                        current_screen = Screen::MainMenu;
+                        sound_effects.play_back();
+                    }
+                }
+
+                if let Some((kind, choice, saves)) = dialog_choice {
+                    let selected = row_profile(&profiles, profile_selection).expect("a dialog is only open on a profile's row").clone();
+                    match (kind, choice.as_str()) {
+                        (ProfileDialogKind::Main, "USE") => {
+                            if let Err(e) = profile::set_active(&selected.name) {
+                                eprintln!("Failed to switch to profile {}: {}", selected.name, e);
+                            }
+                            profiles.active = selected.name.clone();
+                            profile_changed = true;
+                            profile_dialog = None;
+                            sound_effects.play_select();
+                        },
+                        (ProfileDialogKind::Main, "EDIT") => {
+                            profile_editor = ProfileEditor::edit(&selected);
+                            profile_dialog = None;
+                            current_screen = Screen::ProfileEdit;
+                            sound_effects.play_select();
+                        },
+                        (ProfileDialogKind::Main, "DELETE") => {
+                            profile_dialog = Some(create_profile_delete_dialog(saves));
+                            sound_effects.play_select();
+                        },
+                        (ProfileDialogKind::ConfirmDelete, "DELETE") => {
+                            match profile::delete(&selected.name) {
+                                Ok(()) => {
+                                    profiles.reload();
+                                    profile_changed = true;
+                                    profile_dialog = None;
+                                    sound_effects.play_back();
+                                },
+                                Err(e) => {
+                                    eprintln!("Failed to delete profile {}: {}", selected.name, e);
+                                    profile_dialog = Some(create_profile_error_dialog(format!("COULD NOT DELETE THE PROFILE: {}", e), saves));
+                                    sound_effects.play_reject();
+                                },
+                            }
+                        },
+                        _ => {
+                            // cancel, or ok after an error
+                            profile_dialog = None;
+                            sound_effects.play_back();
+                        },
+                    }
+                }
+            },
+            Screen::ProfileEdit => {
+                let icon = profile_editor.texture(&profiles, &icon_cache, &placeholder);
+                render_profile_editor(&ctx, &profile_editor, icon, &animation_state);
+
+                // characters are typed with the keyboard on screen; start finishes, and back leaves
+                // without saving
+                let mut typed: Vec<char> = Vec::new();
+                let mut done = input_state.start;
+                let mut delete = false;
+
+                let editor = &mut profile_editor;
+                let focus = editor.focus;
+                match focus {
+                    EditorFocus::Icon => {
+                        if input_state.down {
+                            editor.focus = EditorFocus::Key(editor.last_key.0, editor.last_key.1);
+                            animation_state.trigger_transition();
+                            sound_effects.play_cursor_move();
+                        } else if input_state.select {
+                            picker_list = picker_items();
+                            for item in &picker_list {
+                                if let PickerItem::Game(id, _) = item {
+                                    if !icon_cache.contains_key(id) {
+                                        let path = save::get_kazeta_data_dir().join("cache").join(id).join("icon.png");
+                                        icon_queue.push((id.clone(), path.to_string_lossy().into_owned()));
+                                    }
+                                }
+                            }
+                            // starting at the icon the profile has
+                            picker_selection = picker_list.iter().position(|item| match (item, &editor.icon) {
+                                (PickerItem::Builtin(a), EditorIcon::Builtin(b)) => a == b,
+                                (PickerItem::Game(a, _), EditorIcon::Game(b)) => a == b,
+                                _ => false,
+                            }).unwrap_or(0);
+                            picker_scroll = (picker_selection / GRID_WIDTH).saturating_sub(GRID_HEIGHT - 1);
+                            current_screen = Screen::IconPicker;
+                            sound_effects.play_select();
+                        }
+                    },
+                    EditorFocus::Key(row, col) => {
+                        let (key, start, span) = keyboard_key(row, col);
+                        let target = if input_state.left {
+                            Some(EditorFocus::Key(row, keyboard_key(row, (start + KEYBOARD_COLUMNS - 1) % KEYBOARD_COLUMNS).1))
+                        } else if input_state.right {
+                            Some(EditorFocus::Key(row, keyboard_key(row, (start + span) % KEYBOARD_COLUMNS).1))
+                        } else if input_state.up && row == 0 {
+                            editor.last_key = (row, start);
+                            Some(EditorFocus::Icon)
+                        } else if input_state.up {
+                            Some(EditorFocus::Key(row - 1, keyboard_key(row - 1, start).1))
+                        } else if input_state.down && row + 1 < KEYBOARD_ROWS.len() {
+                            Some(EditorFocus::Key(row + 1, keyboard_key(row + 1, start).1))
+                        } else {
+                            None
+                        };
+                        if let Some(target) = target {
+                            editor.focus = target;
+                            animation_state.trigger_transition();
+                            sound_effects.play_cursor_move();
+                        }
+                        if input_state.select {
+                            match key {
+                                Key::Char(c) => typed.push(c),
+                                Key::Delete => delete = true,
+                                Key::Save => done = true,
+                            }
+                        }
+                    },
+                }
+
+                for c in typed {
+                    if editor.name.len() < profile::MAX_NAME_LEN {
+                        editor.name.push(c);
+                        editor.message = None;
+                        sound_effects.play_select();
+                    } else {
+                        animation_state.trigger_dialog_shake();
+                        sound_effects.play_reject();
+                    }
+                }
+                if delete {
+                    if editor.name.pop().is_some() {
+                        editor.message = None;
+                        sound_effects.play_back();
+                    } else {
+                        sound_effects.play_reject();
+                    }
+                }
+                if input_state.back {
+                    current_screen = Screen::Profiles;
+                    sound_effects.play_back();
+                }
+
+                if done && current_screen == Screen::ProfileEdit {
+                    let taken = profiles.list.iter()
+                        .any(|p| Some(&p.name) != editor.current.as_ref() && profile::same_name(&p.name, &editor.name));
+                    let problem = if editor.name.is_empty() {
+                        Some("ENTER A NAME")
+                    } else if taken {
+                        Some("NAME ALREADY IN USE")
+                    } else {
+                        let icon = match &editor.icon {
+                            EditorIcon::Builtin(i) => profile::IconChoice::Builtin(*i),
+                            EditorIcon::Current => profile::IconChoice::Keep,
+                            EditorIcon::Game(id) => profile::IconChoice::Image(save::get_kazeta_data_dir().join("cache").join(id).join("icon.png")),
+                        };
+                        match profile::save(editor.current.as_deref(), &editor.name, icon) {
+                            Ok(saved) => {
+                                profiles.reload();
+                                profile_selection = profile_row(profiles.list.iter().position(|p| p.name == saved.name).unwrap_or(0));
+                                current_screen = Screen::Profiles;
+                                sound_effects.play_select();
+                                None
+                            },
+                            Err(e) => {
+                                eprintln!("Failed to save profile {}: {}", editor.name, e);
+                                Some("COULD NOT SAVE")
+                            },
+                        }
+                    };
+                    if problem.is_some() {
+                        editor.message = problem;
+                        animation_state.trigger_dialog_shake();
+                        sound_effects.play_reject();
+                    }
+                }
+            },
+            Screen::IconPicker => {
+                render_icon_picker(&ctx, &picker_list, picker_selection, picker_scroll, &profiles, &icon_cache, &placeholder, &animation_state);
+
+                let count = picker_list.len();
+                let moved = if input_state.left && picker_selection > 0 {
+                    picker_selection -= 1;
+                    true
+                } else if input_state.right && picker_selection + 1 < count {
+                    picker_selection += 1;
+                    true
+                } else if input_state.up && picker_selection >= GRID_WIDTH {
+                    picker_selection -= GRID_WIDTH;
+                    true
+                } else if input_state.down && picker_selection / GRID_WIDTH < (count - 1) / GRID_WIDTH {
+                    // to the last icon when the row below is shorter
+                    picker_selection = (picker_selection + GRID_WIDTH).min(count - 1);
+                    true
+                } else {
+                    false
+                };
+                if moved {
+                    // scrolled so the selection stays on screen
+                    let row = picker_selection / GRID_WIDTH;
+                    picker_scroll = picker_scroll.min(row).max((row + 1).saturating_sub(GRID_HEIGHT));
+                    animation_state.trigger_transition();
+                    sound_effects.play_cursor_move();
+                }
+
+                if input_state.select {
+                    profile_editor.icon = match &picker_list[picker_selection] {
+                        PickerItem::Builtin(i) => EditorIcon::Builtin(*i),
+                        PickerItem::Game(id, _) => EditorIcon::Game(id.clone()),
+                    };
+                    current_screen = Screen::ProfileEdit;
+                    sound_effects.play_select();
+                } else if input_state.back {
+                    current_screen = Screen::ProfileEdit;
+                    sound_effects.play_back();
+                }
+            },
             Screen::SaveData => {
                 // Check if memories need to be refreshed due to storage media changes
                 if let Ok(mut state) = storage_state.lock() {
@@ -2213,7 +3148,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
 
                 match dialog_state {
                     DialogState::None => {
-                        render_data_view(&ctx, selected_memory, &memories, &icon_cache, &storage_state, &placeholder, scroll_offset, &mut input_state, &mut animation_state, &mut playtime_cache, &mut size_cache, false);
+                        render_data_view(&ctx, selected_memory, &memories, &icon_cache, &storage_state, &placeholder, scroll_offset, &mut input_state, &mut animation_state, &mut playtime_cache, &mut size_cache, false, &profiles.active().name);
 
                         // Handle back navigation
                         if input_state.back {
@@ -2374,7 +3309,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                     },
                     DialogState::Opening | DialogState::Closing => {
                         // render the grid and the icon flying between it and the card, while the screen dims
-                        render_data_view(&ctx, selected_memory, &memories, &icon_cache, &storage_state, &placeholder, scroll_offset, &mut input_state, &mut animation_state, &mut playtime_cache, &mut size_cache, true);
+                        render_data_view(&ctx, selected_memory, &memories, &icon_cache, &storage_state, &placeholder, scroll_offset, &mut input_state, &mut animation_state, &mut playtime_cache, &mut size_cache, true, &profiles.active().name);
                         let t = animation_state.dialog_transition_progress;
                         let dim = if dialog_state == DialogState::Opening { t } else { 1.0 - t };
                         draw_rectangle(0.0, 0.0, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32, with_alpha(DIALOG_DIM_COLOR, dim));
@@ -2387,7 +3322,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
                     },
                     DialogState::Open => {
                         // the card over the dimmed grid
-                        render_data_view(&ctx, selected_memory, &memories, &icon_cache, &storage_state, &placeholder, scroll_offset, &mut input_state, &mut animation_state, &mut playtime_cache, &mut size_cache, true);
+                        render_data_view(&ctx, selected_memory, &memories, &icon_cache, &storage_state, &placeholder, scroll_offset, &mut input_state, &mut animation_state, &mut playtime_cache, &mut size_cache, true, &profiles.active().name);
                         if let Ok(state) = copy_op_state.lock() {
                             if state.running {
                                 animation_state.smooth_progress(state.progress as f32 / 100.0, get_frame_time());
@@ -2526,6 +3461,17 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
             _ => {}
         }
 
+        if profile_changed {
+            // the save data on internal storage is now another profile's
+            playtime_cache.clear();
+            size_cache.clear();
+            selected_memory = 0;
+            scroll_offset = 0;
+            if let Ok(mut state) = storage_state.lock() {
+                state.needs_memory_refresh = true;
+            }
+        }
+
         if !icon_queue.is_empty() {
             let (cart_id, icon_path) = icon_queue.remove(0);
             let texture_future = load_texture(&icon_path);
@@ -2534,6 +3480,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
             });
 
             if let Ok(Ok(texture)) = texture_result {
+                sharpen_icon(&texture);
                 icon_cache.insert(cart_id.clone(), texture);
             }
         }
