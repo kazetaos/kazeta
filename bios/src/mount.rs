@@ -11,8 +11,9 @@
 // - everything is mounted nosuid,nodev, so an image cannot bring setuid files or device nodes along
 // - the only thing it deletes is what is inside the overlay's work directory, which must be the
 //   user's own, so each overlay starts from an empty one: overlayfs only clears out work/ in it
-//   and keeps index/, which ties it to the save data and cart it was last mounted with, so the
-//   next cart's mount would fail with a stale file handle. It goes through the opened directory
+//   and keeps index/ (left by helpers that mounted with the index on), which ties it to the save
+//   data and cart it was last mounted with, so the next cart's mount would fail with a stale file
+//   handle. It goes through the opened directory
 //   one entry at a time, without following links or crossing into other file systems
 //
 // The overlay is still mounted by root, so metacopy works and files are copied up the same way as
@@ -210,8 +211,12 @@ fn helper(args: &[String]) -> io::Result<()> {
                 .collect();
             // metacopy=on reduces the pressure vessel writes
             // xino=off fixes 32-bit applications crashing
+            // index=off, which kernels built with OVERLAY_FS_INDEX (Arch's) default to on: the index
+            // records the top lower layer in the save data's root (trusted.overlay.origin) and
+            // refuses later mounts with another one (ESTALE), so a save made without DLC (whose
+            // top layer is the cart) could not be played with DLC (whose top layer is the DLC)
             let options = format!(
-                "lowerdir={},upperdir={},workdir={},metacopy=on,xino=off",
+                "lowerdir={},upperdir={},workdir={},metacopy=on,xino=off,index=off",
                 lowers.join(":"),
                 fd_path(&upper),
                 fd_path(&work),
