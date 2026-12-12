@@ -637,6 +637,12 @@ fn run_cart(carts: Vec<PathBuf>, base_dir: &Path, session: &mut Option<Session>,
         layers.push(layer);
     }
     let base = &layers[0];
+    // DLC goes on top of its base game, and takes its runtime from it: on its own it would run
+    // without one
+    if let Some(base_id) = extended_id(&base.attr("Extends")) {
+        eprintln!("Not starting {}: it is DLC for {}, give that game's cart first", carts[0].display(), base_id);
+        return 1;
+    }
     // overrides for every game only change gamescope options, and are not mounted
     let (overrides, dlc): (Vec<&Layer>, Vec<&Layer>) = layers[1..].iter().partition(|layer| is_override(&layer.attr("Extends")));
     // DLC with its own Exec runs instead of the base game, and changes what it sets
