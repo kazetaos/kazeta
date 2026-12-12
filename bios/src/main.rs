@@ -1073,18 +1073,23 @@ fn render_data_view(
                 media_label(&media.id)
             };
             let name = fit_text(ctx, &name, STORAGE_INFO_WIDTH - 96.0);
-            text_centered(ctx, &name, STORAGE_INFO_Y + 18.0, WHITE);
-            text_centered(ctx, &format!("{} FREE", format_size(media.free as f32)), STORAGE_INFO_Y + 34.0, TEXT_DIM_COLOR);
+            // with several media, a row of dots below the text shows which of them this is, so the
+            // text moves up to make room for it
+            let show_dots = state.media.len() > 1;
+            let (name_y, free_y) = if show_dots { (14.0, 27.0) } else { (18.0, 34.0) };
+            text_centered(ctx, &name, STORAGE_INFO_Y + name_y, WHITE);
+            text_centered(ctx, &format!("{} FREE", format_size(media.free as f32)), STORAGE_INFO_Y + free_y, TEXT_DIM_COLOR);
 
-            // which of the media this is, when there are several
-            if state.media.len() > 1 {
+            if show_dots {
                 let dot = 4.0;
                 let gap = 4.0;
                 let total = state.media.len() as f32 * (dot + gap) - gap;
-                let x0 = STORAGE_INFO_X + STORAGE_INFO_WIDTH - 12.0 - total;
+                let x0 = (STORAGE_INFO_X + (STORAGE_INFO_WIDTH - total) / 2.0).round();
+                // as far from the bottom as the text is from the top
+                let dot_y = STORAGE_INFO_Y + STORAGE_INFO_HEIGHT - 6.0 - dot;
                 for i in 0..state.media.len() {
                     let color = if i == state.selected { WHITE } else { Color { r: 1.0, g: 1.0, b: 1.0, a: 0.25 } };
-                    draw_rectangle((x0 + i as f32 * (dot + gap)).round(), STORAGE_INFO_Y + STORAGE_INFO_HEIGHT / 2.0 - dot / 2.0, dot, dot, color);
+                    draw_rectangle(x0 + i as f32 * (dot + gap), dot_y, dot, dot, color);
                 }
             }
         }
