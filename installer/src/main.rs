@@ -541,6 +541,10 @@ const MESSAGE_WIDTH: f32 = CARD_WIDTH - 4.0 * PADDING;
 const LINE_HEIGHT: f32 = 14.0;
 const PARAGRAPH_GAP: f32 = 6.0;
 const MENU_GAP: f32 = 10.0;
+// a divider between the message and the menu, like the one in the bios's game dialog, the menu's gap
+// above and below it
+const DIVIDER_INSET: f32 = 12.0;
+const DIVIDER_HEIGHT: f32 = 1.0;
 // room above and below a menu that scrolls, for its arrows
 const MENU_ARROW_ROOM: f32 = 8.0;
 const VISIBLE_OPTIONS: usize = 5;
@@ -594,10 +598,11 @@ fn render_screen(ctx: &DrawContext, screen: &Screen, selection: usize, progress:
     }
     let shown = screen.options.len().min(VISIBLE_OPTIONS);
     let scrolls = screen.options.len() > VISIBLE_OPTIONS;
+    let divider = shown > 0 && progress.is_none() && message_height > 0.0;
     let body_height = if progress.is_some() {
         PROGRESS_GAP + PROGRESS_HEIGHT
     } else if shown > 0 {
-        MENU_GAP + shown as f32 * MENU_ROW_HEIGHT + MENU_PANEL_PADDING * 2.0 + if scrolls { 2.0 * MENU_ARROW_ROOM } else { 0.0 }
+        (if divider { MENU_GAP + DIVIDER_HEIGHT } else { 0.0 }) + MENU_GAP + shown as f32 * MENU_ROW_HEIGHT + MENU_PANEL_PADDING * 2.0 + if scrolls { 2.0 * MENU_ARROW_ROOM } else { 0.0 }
     } else {
         0.0
     };
@@ -635,6 +640,12 @@ fn render_screen(ctx: &DrawContext, screen: &Screen, selection: usize, progress:
         text_centered(ctx, &format!("{}%", (progress * 100.0).round()), bar_y + 32.0, with_alpha(TEXT_DIM_COLOR, alpha));
     } else if shown > 0 {
         let items: Vec<MenuItem> = screen.options.iter().map(|(label, _)| MenuItem::new(label)).collect();
+        let mut y = y;
+        if divider {
+            y += MENU_GAP;
+            draw_rectangle(CARD_X + DIVIDER_INSET, y, CARD_WIDTH - 2.0 * DIVIDER_INSET, DIVIDER_HEIGHT, with_alpha(PANEL_BORDER_COLOR, alpha));
+            y += DIVIDER_HEIGHT;
+        }
         // the card is the menu's panel
         let menu_top = y + MENU_GAP + if scrolls { MENU_ARROW_ROOM } else { 0.0 };
         draw_menu(ctx, &items, selection, menu_top, VISIBLE_OPTIONS, animation_state, 0.0, alpha, false);
