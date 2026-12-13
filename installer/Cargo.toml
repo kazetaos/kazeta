@@ -1,0 +1,10 @@
+[package]
+name = "kazeta-installer"
+version = "0.1.0"
+edition = "2021"
+
+# no audio: the installer runs silent, so it needs neither ALSA nor sound drivers on the install medium
+[dependencies]
+kazeta-ui = { path = "../ui" }
+macroquad = { version = "0.4.7", default-features = false }
+gilrs = "0.10.6"

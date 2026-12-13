@@ -25,10 +25,23 @@ tasks:
       - cargo build --release
 
   test:
-    desc: Run the bios tests (extra arguments go to cargo test, e.g. `task test -- merges`)
+    desc: Run the bios and installer tests (extra arguments go to cargo test, e.g. `task test -- merges`)
     dir: bios
     cmds:
       - cargo test {{.CLI_ARGS}}
+      - cargo test --manifest-path ../installer/Cargo.toml {{.CLI_ARGS}}
+
+  installer:
+    desc: Build the installer app (the install media builds its own, see install-media-mkosi)
+    dir: installer
+    cmds:
+      - cargo build --release
+
+  installer-dry-run:
+    desc: Try the installer app without changing anything (extra arguments go to it, e.g. `task installer-dry-run -- --disks 1`)
+    dir: installer
+    cmds:
+      - cargo run --release -- --dry-run {{.CLI_ARGS}}
 
   install:
     desc: Install the bios, its mount helper polkit rule and the "none" runtime (as root, after build)
