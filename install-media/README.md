@@ -17,7 +17,7 @@ Requires mkosi (v26+), xorriso, mtools and dosfstools. Runs unprivileged on any
 distro, because mkosi builds its own tools tree (`ToolsTree=default`).
 
 The installer app is built from `../installer` and `../ui` in this repository,
-inside the image by `mkosi.build`. cargo fetches its crates, so the build needs
+inside the image by `mkosi.build.chroot`. cargo fetches its crates, so the build needs
 network access.
 
 To try the installer app without installing anything, run
@@ -33,7 +33,7 @@ task iso IMAGE=path/to/kazeta-*.img.tar.xz
 ## Layout
 
 - `mkosi.conf`: package list, kernel modules and cmdline, all in one file
-- `mkosi.build`: builds the installer app into the image, and downloads the frzr scripts
+- `mkosi.build.chroot`: builds the installer app inside the image (`.chroot` makes mkosi run it there), and downloads the frzr scripts
 - `mkosi.extra/`: copied verbatim into the image (the launcher and its service)
 
 ## Notes
