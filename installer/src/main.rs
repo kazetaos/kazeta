@@ -559,18 +559,30 @@ fn render_screen(ctx: &DrawContext, screen: &Screen, selection: usize, progress:
         return;
     }
 
-    // lay out the message first to know how tall the card is
-    let mut lines: Vec<(Option<String>, Color)> = Vec::new();
+    // lay out the message first to know how tall the card is: each line with where it starts
+    let mut lines: Vec<(Option<String>, Color, f32)> = Vec::new();
     let mut message_height = 0.0;
-    for line in &screen.lines {
-        if line.text.is_empty() {
-            lines.push((None, line.color));
+    // a paragraph is the lines between gaps, wrapped; a log is aligned left, and a paragraph of
+    // a message is centered as a block, its lines all starting where its widest one does
+    for (i, paragraph) in screen.lines.split(|line| line.text.is_empty()).enumerate() {
+        if i > 0 {
+            lines.push((None, WHITE, 0.0));
             message_height += PARAGRAPH_GAP;
-            continue;
         }
-        let wrapped = if screen.log { vec![line.text.clone()] } else { wrap_text(ctx, &line.text, MESSAGE_WIDTH) };
-        for wrapped in wrapped {
-            lines.push((Some(wrapped), line.color));
+        let wrapped: Vec<(String, Color)> = paragraph.iter()
+            .flat_map(|line| {
+                let wrapped = if screen.log { vec![line.text.clone()] } else { wrap_text(ctx, &line.text, MESSAGE_WIDTH) };
+                wrapped.into_iter().map(|text| (text, line.color))
+            })
+            .collect();
+        let x = if screen.log {
+            (SCREEN_WIDTH as f32 - MESSAGE_WIDTH) / 2.0
+        } else {
+            let widest = wrapped.iter().map(|(text, _)| text_width(ctx, text)).fold(0.0, f32::max);
+            ((SCREEN_WIDTH as f32 - widest) / 2.0).round()
+        };
+        for (text, color) in wrapped {
+            lines.push((Some(text), color, x));
             message_height += LINE_HEIGHT;
         }
     }
@@ -593,15 +605,11 @@ fn render_screen(ctx: &DrawContext, screen: &Screen, selection: usize, progress:
 
     draw_title(ctx, &screen.title, top + CARD_TITLE_Y, animation_state, alpha);
     let mut y = top + CARD_MESSAGE_TOP;
-    for (text, color) in &lines {
+    for (text, color, x) in &lines {
         match text {
-            Some(text) if screen.log => {
-                y += LINE_HEIGHT;
-                text_colored(ctx, text, (SCREEN_WIDTH as f32 - MESSAGE_WIDTH) / 2.0, y - 2.0, with_alpha(*color, alpha));
-            }
             Some(text) => {
                 y += LINE_HEIGHT;
-                text_centered(ctx, text, y - 2.0, with_alpha(*color, alpha));
+                text_colored(ctx, text, *x, y - 2.0, with_alpha(*color, alpha));
             }
             None => y += PARAGRAPH_GAP,
         }
