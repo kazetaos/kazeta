@@ -1,0 +1,19 @@
+#!/bin/sh
+# Builds the installer app from this repository (see BuildSources in mkosi.conf), and adds the frzr
+# scripts it installs with, from the frzr release FRZR_VERSION (see Environment in mkosi.conf).
+set -e
+
+export CARGO_HOME=/var/tmp/cargo
+export CARGO_TARGET_DIR=/var/tmp/kazeta-installer
+cargo build --release --locked --manifest-path "$SRCDIR/kazeta/installer/Cargo.toml"
+install -Dm755 "$CARGO_TARGET_DIR/release/kazeta-installer" "$DESTDIR/usr/bin/kazeta-installer"
+
+frzr=/var/tmp/frzr-$FRZR_VERSION
+rm -rf "$frzr"
+mkdir -p "$frzr"
+curl --fail --silent --show-error --location \
+    "https://github.com/ChimeraOS/frzr/archive/refs/tags/$FRZR_VERSION.tar.gz" |
+    tar -xz -C "$frzr" --strip-components=1
+for script in frzr-bootstrap frzr-deploy __frzr-deploy frzr-release frzr-tweaks; do
+    install -Dm755 "$frzr/$script" "$DESTDIR/usr/bin/$script"
+done

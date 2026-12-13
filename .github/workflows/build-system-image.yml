@@ -60,6 +60,36 @@ jobs:
           docker pull ${{ steps.meta.outputs.tags }}
           docker run -u root --rm --entrypoint=/workdir/build-image.sh -v $(pwd):/workdir -v $(pwd)/output:/output -v $GITHUB_OUTPUT:$GITHUB_OUTPUT -e "GITHUB_OUTPUT=$GITHUB_OUTPUT" --privileged=true ${{ steps.meta.outputs.tags }} $(echo ${GITHUB_SHA} | cut -c1-7)
           echo -e "$(docker inspect --format='{{index .RepoDigests 0}}' ${{ steps.meta.outputs.tags }})" > output/container.txt
+      # The install media is released when it builds; when it does not, the system image is still
+      # released without it.
+      - name: Install install media build tools
+        uses: systemd/mkosi@v26
+        continue-on-error: true
+      - uses: arduino/setup-task@v2
+        continue-on-error: true
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build install media
+        id: build_iso
+        continue-on-error: true
+        run: |
+          # mkosi runs unprivileged, in user namespaces that Ubuntu restricts by default
+          sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get install -y xorriso mtools dosfstools
+          # see the notes in install-media/README.md
+          mkdir -p ~/.cache/mkosi/arch~rolling~x86-64/cache/pacman/pkg
+          task iso IMAGE=output/${{ steps.build_image.outputs.image_filename }}
+          # GitHub refuses release files of 2 GiB or more, and the release would fail with it
+          iso_size=$(stat -c %s install-media/mkosi.output/kazeta-installer.iso)
+          if [ "$iso_size" -ge $((2 * 1024 * 1024 * 1024)) ]; then
+            echo "::warning::The install media is $iso_size bytes, too big for a release file; releasing without it"
+            exit 1
+          fi
+          iso_filename=kazeta-installer-${{ steps.build_image.outputs.version }}.iso
+          mv install-media/mkosi.output/kazeta-installer.iso output/$iso_filename
+          # the system image build wrote sha256sum.txt as root
+          (cd output && sha256sum $iso_filename | sudo tee -a sha256sum.txt)
+          echo "iso_filename=$iso_filename" >> $GITHUB_OUTPUT
       - name: Create release
         id: create_release
         uses: softprops/action-gh-release@v2
@@ -73,6 +103,7 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             output/${{ steps.build_image.outputs.image_filename }}
+            ${{ steps.build_iso.outputs.iso_filename && format('output/{0}', steps.build_iso.outputs.iso_filename) || '' }}
             output/build_info.txt
             output/sha256sum.txt
             output/container.txt

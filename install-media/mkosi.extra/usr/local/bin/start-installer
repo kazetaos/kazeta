@@ -1,0 +1,34 @@
+#!/bin/bash
+# Finds the install medium, mounts it, and runs the kazeta-installer app from it in gamescope.
+LABEL=KAZETA_INSTALLER
+MEDIA=/run/install-media
+LOG=/tmp/kazeta-installer.log
+
+mkdir -p "$MEDIA"
+for _ in $(seq 60); do
+    [ -e "/dev/disk/by-label/$LABEL" ] && break
+    sleep 1
+done
+
+if ! mount -o ro "/dev/disk/by-label/$LABEL" "$MEDIA"; then
+    echo "Could not find the install medium (label $LABEL)."
+    exec bash -l
+fi
+
+cd "$MEDIA"
+
+# the app reads gamepads itself; inputplumber gives handhelds' built-in controls a gamepad to read
+modprobe xpad
+systemctl start inputplumber
+(
+    for _ in $(seq 100); do
+        inputplumber devices manage-all --enable > /dev/null 2>&1 && break
+        sleep 0.1
+    done
+) &
+
+gamescope -- kazeta-installer > /tmp/gamescope.log 2>&1
+
+echo "Installer exited; dropping to a shell. The gamescope log is /tmp/gamescope.log."
+[ -s "$LOG" ] && echo "The install log is $LOG."
+exec bash -l

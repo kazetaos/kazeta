@@ -1,0 +1,26 @@
+[Unit]
+Description=Kazeta installer
+After=systemd-user-sessions.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+
+[Service]
+Type=idle
+ExecStart=/usr/local/bin/start-installer
+# a logind session on tty1, for gamescope to get the display and input devices
+PAMName=login
+UtmpIdentifier=tty1
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+Environment=TERM=linux HOME=/root XDG_SESSION_TYPE=wayland
+# The fallback shell is an interactive bash, which ignores SIGTERM; without
+# this, reboot/poweroff stall for the default 90s stop timeout.
+KillSignal=SIGHUP
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

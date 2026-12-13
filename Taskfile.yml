@@ -32,7 +32,7 @@ tasks:
       - cargo test --manifest-path ../installer/Cargo.toml {{.CLI_ARGS}}
 
   installer:
-    desc: Build the installer app (the install media builds its own, see install-media-mkosi)
+    desc: Build the installer app (the install media builds its own, see install-media)
     dir: installer
     cmds:
       - cargo build --release
@@ -42,6 +42,51 @@ tasks:
     dir: installer
     cmds:
       - cargo run --release -- --dry-run {{.CLI_ARGS}}
+
+  iso:
+    desc: Build the install media around a system image, e.g. `task iso IMAGE=path/to/kazeta-*.img.tar.xz` (see install-media/README.md)
+    dir: install-media
+    requires:
+      vars: [IMAGE]
+    vars:
+      # the label start-installer finds the medium by
+      LABEL: KAZETA_INSTALLER
+      OUT: mkosi.output
+    cmds:
+      - |
+        set -euo pipefail
+        # IMAGE is relative to where task was run
+        image=$(cd "{{.USER_WORKING_DIR}}" && realpath "{{.IMAGE}}")
+
+        "${MKOSI:-mkosi}" -f build
+
+        uki={{.OUT}}/kazeta-installer.efi
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+
+        # El Torito EFI boot image: a FAT filesystem holding the UKI as the
+        # fallback boot loader path
+        size_mb=$(( $(stat -c %s "$uki") / 1024 / 1024 + 16 ))
+        truncate -s "${size_mb}M" "$work/efiboot.img"
+        mkfs.fat -n KAZETA_EFI "$work/efiboot.img" > /dev/null
+        mmd -i "$work/efiboot.img" ::/EFI ::/EFI/BOOT
+        mcopy -i "$work/efiboot.img" "$uki" ::/EFI/BOOT/BOOTX64.EFI
+
+        # the system image sits next to the UKI, on the ISO9660 filesystem
+        mkdir "$work/iso"
+        ln "$image" "$work/iso/" 2> /dev/null || cp "$image" "$work/iso/"
+
+        xorriso -as mkisofs \
+            -iso-level 3 -rational-rock -joliet \
+            -volid {{.LABEL}} \
+            -partition_offset 16 \
+            -append_partition 2 C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$work/efiboot.img" \
+            -appended_part_as_gpt \
+            -e --interval:appended_partition_2:all:: -no-emul-boot \
+            -o {{.OUT}}/kazeta-installer.iso \
+            "$work/iso"
+
+        echo "Built install-media/{{.OUT}}/kazeta-installer.iso"
 
   install:
     desc: Install the bios, its mount helper polkit rule and the "none" runtime (as root, after build)
