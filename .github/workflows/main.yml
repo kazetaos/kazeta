@@ -1,4 +1,4 @@
-name: System image build
+name: Build and release
 
 env:
   REGISTRY: ghcr.io
@@ -87,3 +87,12 @@ jobs:
     uses: ./.github/workflows/build-system-image.yml
     with:
       postfix: "[UNSTABLE]"
+
+  build-install-media:
+    needs:
+     - build
+    name: Build install media
+    uses: ./.github/workflows/build-install-media.yml
+    with:
+      version: ${{ needs.build.outputs.version }}
+      image_filename: ${{ needs.build.outputs.image_filename }}

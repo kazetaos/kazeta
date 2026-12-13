@@ -1,0 +1,73 @@
+name: Build install media
+
+# Builds the install media around a released system image and adds it to the release. It runs after
+# the release is made, so the system image is released whether or not this builds.
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        description: The tag of the release with the system image
+        required: true
+      image_filename:
+        type: string
+        description: The system image's file in the release
+        required: true
+
+jobs:
+  build-install-media:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.version }}
+      IMAGE: ${{ inputs.image_filename }}
+      ISO: kazeta-installer-${{ inputs.version }}.iso
+    steps:
+      - name: Maximize build space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/share/swift
+          sudo rm -rf /usr/share/java
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache
+          sudo rm -rf /opt/az
+          df -h
+      - uses: actions/checkout@v4
+      - name: Install mkosi
+        uses: systemd/mkosi@v27.1
+      - name: Install Task
+        uses: arduino/setup-task@v2
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install build tools
+        run: |
+          # mkosi runs unprivileged, in user namespaces that Ubuntu restricts by default
+          sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get install -y xorriso mtools dosfstools
+          # see the notes in install-media/README.md
+          mkdir -p ~/.cache/mkosi/arch~rolling~x86-64/cache/pacman/pkg
+      - name: Download system image
+        run: |
+          mkdir -p output
+          gh release download "$TAG" --pattern "$IMAGE" --dir output
+      - name: Build install media
+        run: |
+          task iso IMAGE="output/$IMAGE"
+          mv install-media/mkosi.output/kazeta-installer.iso "output/$ISO"
+          # GitHub refuses release files of 2 GiB or more
+          size=$(stat -c %s "output/$ISO")
+          if [ "$size" -ge $((2 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::The install media is $size bytes, too big for a release file"
+            exit 1
+          fi
+      - name: Add to release
+        run: |
+          # the release's checksums, with the install media's added
+          gh release download "$TAG" --pattern sha256sum.txt --dir output
+          (cd output && sha256sum "$ISO" >> sha256sum.txt)
+          gh release upload "$TAG" "output/$ISO" output/sha256sum.txt --clobber
