@@ -333,7 +333,7 @@ fn has_installation(disk: &str) -> bool {
 fn boot_disk() -> Option<String> {
     // the same steps as get_boot_disk in the installer script
     const SCRIPT: &str = r#"
-media_dev=$(findmnt -n -o SOURCE /run/install-media 2>/dev/null)
+media_dev=$(findmnt -n --first-only -o SOURCE /run/install-media 2>/dev/null)
 if [ -n "$media_dev" ]; then
         media_disk=$(lsblk -n -o PKNAME "$media_dev" 2>/dev/null | head -1)
         echo "${media_disk:-$(basename "$media_dev")}"

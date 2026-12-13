@@ -10,7 +10,8 @@ for _ in $(seq 60); do
     sleep 1
 done
 
-if ! mount -o ro "/dev/disk/by-label/$LABEL" "$MEDIA"; then
+# when started again, after the installer exited, the medium is still mounted
+if ! mountpoint -q "$MEDIA" && ! mount -o ro "/dev/disk/by-label/$LABEL" "$MEDIA"; then
     echo "Could not find the install medium (label $LABEL)."
     exec bash -l
 fi
