@@ -13,7 +13,7 @@ rebooting or powering off, a shell is left on tty1.
 
 ## Build
 
-Requires mkosi (v26+), xorriso, mtools and dosfstools. Runs unprivileged on any
+Requires mkosi (v27.1+), xorriso, mtools and dosfstools. Runs unprivileged on any
 distro, because mkosi builds its own tools tree (`ToolsTree=default`).
 
 The installer app is built from `../installer` and `../ui` in this repository,
@@ -39,7 +39,7 @@ task iso IMAGE=path/to/kazeta-*.img.tar.xz
 ## Notes
 
 - UEFI only, which matches frzr's existing requirement.
-- On a first build, mkosi v26 may fail with
+- On a first build, mkosi may fail with
   `failed to resolve path '/var/cache/pacman/pkg'`. Fix it with
   `mkdir -p ~/.cache/mkosi/arch~rolling~x86-64/cache/pacman/pkg`.
 - The frzr scripts come from the [frzr](https://github.com/ChimeraOS/frzr)

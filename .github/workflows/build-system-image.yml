@@ -63,7 +63,7 @@ jobs:
       # The install media is released when it builds; when it does not, the system image is still
       # released without it.
       - name: Install install media build tools
-        uses: systemd/mkosi@v26
+        uses: systemd/mkosi@v27.1
         continue-on-error: true
       - uses: arduino/setup-task@v2
         continue-on-error: true
