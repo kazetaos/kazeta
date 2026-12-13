@@ -18,7 +18,6 @@ fi
 cd "$MEDIA"
 
 # the app reads gamepads itself; inputplumber gives handhelds' built-in controls a gamepad to read
-modprobe xpad
 systemctl start inputplumber
 (
     for _ in $(seq 100); do
