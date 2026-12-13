@@ -66,7 +66,9 @@ tasks:
 
         # El Torito EFI boot image: a FAT filesystem holding the UKI as the
         # fallback boot loader path
-        size_mb=$(( $(stat -c %s "$uki") / 1024 / 1024 + 16 ))
+        # the UKI rounded down to whole MiB, and 2 MiB more for the rest of the filesystem: every MiB
+        # spare is written to the ISO
+        size_mb=$(( $(stat -c %s "$uki") / 1024 / 1024 + 2 ))
         truncate -s "${size_mb}M" "$work/efiboot.img"
         mkfs.fat -n KAZETA_EFI "$work/efiboot.img" > /dev/null
         mmd -i "$work/efiboot.img" ::/EFI ::/EFI/BOOT
