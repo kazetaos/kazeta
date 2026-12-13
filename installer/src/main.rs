@@ -26,8 +26,6 @@ Installs Kazeta, from the system image (*.img.tar.xz) in the current directory.
 
 Options:
   --image PATH         Install this system image instead
-  --started-file PATH  Create this file once the installer is shown, so whoever started it
-                       knows it could open a window
   --dry-run            Go through the install without changing anything, with made up disks
   --list-disks         Print the disks that would be offered to install to, and exit
   -h, --help           Show this help
@@ -42,11 +40,10 @@ Dry run options:
 struct Args {
     dry_run: Option<DryRun>,
     image: Option<PathBuf>,
-    started_file: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { dry_run: None, image: None, started_file: None };
+    let mut args = Args { dry_run: None, image: None };
     let mut dry_run = DryRun::default();
     let mut dry_run_options = false;
     let mut iter = std::env::args().skip(1);
@@ -54,7 +51,6 @@ fn parse_args() -> Result<Args, String> {
         match arg.as_str() {
             "--dry-run" => args.dry_run = Some(DryRun::default()),
             "--image" => args.image = Some(iter.next().ok_or("--image needs a path")?.into()),
-            "--started-file" => args.started_file = Some(iter.next().ok_or("--started-file needs a path")?.into()),
             "--disks" => {
                 let count = iter.next().and_then(|count| count.parse().ok()).ok_or("--disks needs a number")?;
                 dry_run.disks = Some(count);
@@ -703,7 +699,6 @@ async fn installer_main(args: Args) {
 
     let start_time = get_time();
     let logo_center_y = ((SCREEN_HEIGHT as f32 - logo.height()) / 2.0).round();
-    let mut started = false;
 
     loop {
         let delta = get_frame_time();
@@ -790,15 +785,6 @@ async fn installer_main(args: Args) {
         }
 
         next_frame().await;
-
-        if !started {
-            started = true;
-            if let Some(file) = &args.started_file {
-                if let Err(e) = std::fs::write(file, b"") {
-                    eprintln!("Failed to write {}: {}", file.display(), e);
-                }
-            }
-        }
     }
 }
 
