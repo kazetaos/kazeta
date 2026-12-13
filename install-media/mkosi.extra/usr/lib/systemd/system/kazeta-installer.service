@@ -3,9 +3,17 @@ Description=Kazeta installer
 After=systemd-user-sessions.service
 Conflicts=getty@tty1.service
 After=getty@tty1.service
+# Take the display over from plymouth the way the system's greetd does: plymouth quits right before
+# the installer starts but leaves its last frame on screen, so the boot splash stays up until
+# gamescope draws its first frame. plymouth-quit.service would quit without keeping the frame, and
+# plymouth-quit-wait.service, which would wait for plymouth to quit, is masked.
+Conflicts=plymouth-quit.service
+After=plymouth-quit.service plymouth-start.service
+OnFailure=plymouth-quit.service
 
 [Service]
 Type=idle
+ExecStartPre=-/usr/bin/plymouth quit --retain-splash
 ExecStart=/usr/local/bin/start-installer
 # a logind session on tty1, for gamescope to get the display and input devices
 PAMName=login
