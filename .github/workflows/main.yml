@@ -24,10 +24,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: set-aur-pkgs
-        run: source ./manifest ; echo "matrix=$(echo ${AUR_PACKAGES} | jq -R -s -c 'split(" ")')" >> $GITHUB_OUTPUT
+        run: source os/manifest ; echo "matrix=$(echo ${AUR_PACKAGES} | jq -R -s -c 'split(" ")')" >> $GITHUB_OUTPUT
         shell: bash
       - id: set-pkgs
-        run: echo "matrix=$(ls -d pkgs/*/ | jq -R -s -c 'split("\n")[:-1]')" >> $GITHUB_OUTPUT
+        run: echo "matrix=$(ls -d os/pkgs/*/ | jq -R -s -c 'split("\n")[:-1]')" >> $GITHUB_OUTPUT
         shell: bash
 
   aur-pkgbuild:
@@ -50,12 +50,12 @@ jobs:
       - name: Build packages
         run: |
           docker pull ${{ steps.meta.outputs.tags }}
-          docker run --rm -v $(pwd):/workdir --entrypoint=/workdir/aur-pkgs/build-aur-package.sh ${{ steps.meta.outputs.tags }} ${{ matrix.package }}
+          docker run --rm -v $(pwd)/os:/workdir --entrypoint=/workdir/aur-pkgs/build-aur-package.sh ${{ steps.meta.outputs.tags }} ${{ matrix.package }}
       - name: Upload Package Archives
         uses: actions/upload-artifact@v4
         with:
             name: AUR-packages-${{ matrix.package }}
-            path: aur-pkgs/*.pkg.tar*
+            path: os/aur-pkgs/*.pkg.tar*
 
   build-bios-app:
     runs-on: ubuntu-latest

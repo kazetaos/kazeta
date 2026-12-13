@@ -43,22 +43,22 @@ jobs:
         with:
             pattern: AUR-packages*
             merge-multiple: true
-            path: aur-pkgs/
+            path: os/aur-pkgs/
       - name: Download bios app binary
         id: download_bios
         uses: actions/download-artifact@v4
         with:
           name: kazeta
-          path: rootfs/usr/bin/
+          path: os/rootfs/usr/bin/
       - name: Set executable permissions on bios app binary
         id: bios_permissions
-        run: chmod +x rootfs/usr/bin/kazeta
+        run: chmod +x os/rootfs/usr/bin/kazeta
       - name: Build system image
         id: build_image
         run: |
           mkdir output
           docker pull ${{ steps.meta.outputs.tags }}
-          docker run -u root --rm --entrypoint=/workdir/build-image.sh -v $(pwd):/workdir -v $(pwd)/output:/output -v $GITHUB_OUTPUT:$GITHUB_OUTPUT -e "GITHUB_OUTPUT=$GITHUB_OUTPUT" --privileged=true ${{ steps.meta.outputs.tags }} $(echo ${GITHUB_SHA} | cut -c1-7)
+          docker run -u root --rm --entrypoint=/workdir/build-image.sh -v $(pwd)/os:/workdir -v $(pwd)/output:/output -v $GITHUB_OUTPUT:$GITHUB_OUTPUT -e "GITHUB_OUTPUT=$GITHUB_OUTPUT" --privileged=true ${{ steps.meta.outputs.tags }} $(echo ${GITHUB_SHA} | cut -c1-7)
           echo -e "$(docker inspect --format='{{index .RepoDigests 0}}' ${{ steps.meta.outputs.tags }})" > output/container.txt
       # The install media is released when it builds; when it does not, the system image is still
       # released without it.
