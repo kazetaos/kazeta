@@ -102,7 +102,7 @@ impl System {
         match &self.dry_run {
             Some(dry_run) => {
                 let disks = fake_disks();
-                let count = dry_run.disks.unwrap_or(disks.len()).min(disks.len());
+                let count = dry_run.disks.unwrap_or(DEFAULT_FAKE_DISKS).min(disks.len());
                 disks.into_iter().take(count).collect()
             }
             None => find_disks(),
@@ -198,6 +198,9 @@ pub fn is_root() -> bool {
     fs::metadata("/proc/self").map(|meta| meta.uid() == 0).unwrap_or(false)
 }
 
+/// How many of the made up disks a dry run offers, without --disks
+const DEFAULT_FAKE_DISKS: usize = 4;
+
 fn fake_disks() -> Vec<Disk> {
     const GB: u64 = 1024 * 1024 * 1024;
     let disk = |name: &str, description: &str, size: u64, external: bool, installed: bool| Disk {
@@ -212,6 +215,10 @@ fn fake_disks() -> Vec<Disk> {
         disk("sda", "[Internal] ATA Crucial MX500 (232.9G)", 250 * GB, false, true),
         disk("sdb", "[USB] SanDisk Ultra Fit (14.3G)", 15 * GB, true, false),
         disk("sdc", "[USB] Samsung PSSD T7 (465.8G)", 500 * GB, true, false),
+        // only with --disks, to show a list that scrolls
+        disk("sdd", "[Internal] WDC WD20EZBX (1.8T)", 2000 * GB, false, false),
+        disk("nvme1n1", "[Internal] WD_BLACK SN850X 2TB (1.8T)", 2000 * GB, false, false),
+        disk("mmcblk0", "[SD card] SN128 (119.1G)", 128 * GB, false, false),
     ]
 }
 
