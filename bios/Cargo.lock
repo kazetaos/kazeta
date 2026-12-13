@@ -835,6 +835,7 @@ dependencies = [
  "evdev",
  "futures",
  "gilrs",
+ "kazeta-ui",
  "libc",
  "macroquad",
  "signal-hook",
@@ -844,6 +845,14 @@ dependencies = [
  "whoami",
  "x11rb",
  "zbus",
+]
+
+[[package]]
+name = "kazeta-ui"
+version = "0.1.0"
+dependencies = [
+ "gilrs",
+ "macroquad",
 ]
 
 [[package]]

@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 macroquad = { version = "0.4.7", features = ["audio"] }
 gilrs = "0.10.6"
+kazeta-ui = { path = "../ui" }
 futures = "0.3.30"
 dirs = "5.0.1"
 whoami = "1.4.1"

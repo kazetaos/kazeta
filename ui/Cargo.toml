@@ -1,0 +1,12 @@
+[package]
+name = "kazeta-ui"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "kazeta_ui"
+
+# no audio here: the bios turns on macroquad's audio feature for itself, the installer runs silent
+[dependencies]
+macroquad = { version = "0.4.7", default-features = false }
+gilrs = "0.10.6"
