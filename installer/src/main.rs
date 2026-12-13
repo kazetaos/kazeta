@@ -461,10 +461,10 @@ impl Installer {
                     Line::dim(disk),
                     Line::gap(),
                     Line::text("This disk already has a system installed."),
-                    Line::text("A repair keeps user data. A clean install erases the whole disk."),
+                    Line::text("A repair or upgrade keeps user data. A clean install erases the whole disk."),
                 ]);
                 screen.options = self.disk_options(
-                    &[("REPAIR", Action::Repair), ("CLEAN INSTALL", Action::CleanInstall)],
+                    &[("REPAIR OR UPGRADE", Action::Repair), ("CLEAN INSTALL", Action::CleanInstall)],
                     &[("CANCEL AND POWER OFF", Action::Cancel)],
                 );
                 screen
