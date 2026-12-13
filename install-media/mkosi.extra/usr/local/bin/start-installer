@@ -26,8 +26,20 @@ systemctl start inputplumber
     done
 ) &
 
-# scaled with the pixel filter, like the bios, so its pixel art stays sharp
-gamescope -F pixel -- kazeta-installer > /tmp/gamescope.log 2>&1
+# The installer starts seconds into boot, often before the GPU driver has loaded its firmware and
+# made the GPU available to Vulkan, which gamescope needs: wait for udev to finish loading drivers
+# and for a render node, and start gamescope again while it finds no GPU.
+udevadm settle --timeout=30
+for _ in $(seq 30); do
+    compgen -G "/dev/dri/renderD*" > /dev/null && break
+    sleep 1
+done
+for _ in $(seq 10); do
+    # scaled with the pixel filter, like the bios, so its pixel art stays sharp
+    gamescope -F pixel -- kazeta-installer > /tmp/gamescope.log 2>&1
+    grep -q "failed to create backend" /tmp/gamescope.log || break
+    sleep 1
+done
 
 echo "Installer exited; dropping to a shell. The gamescope log is /tmp/gamescope.log."
 [ -s "$LOG" ] && echo "The install log is $LOG."
