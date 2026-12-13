@@ -502,7 +502,10 @@ impl Installer {
                 ("VIEW INSTALL LOG", Action::ViewLog),
                 ("POWER OFF", Action::PowerOff),
             ]),
-            Step::Finished { success: true } => Screen::new("INSTALLATION COMPLETE", Vec::new()).options(&[("REBOOT", Action::Reboot)]),
+            // the installer runs from memory, so the install media can go before rebooting into Kazeta
+            Step::Finished { success: true } => Screen::new("INSTALLATION COMPLETE", vec![
+                Line::text("Disconnect the install media before rebooting."),
+            ]).options(&[("REBOOT", Action::Reboot)]),
             Step::Finished { success: false } => Screen::new("INSTALLATION FAILED", Vec::new()).options(&[
                 ("VIEW INSTALL LOG", Action::ViewLog),
                 ("POWER OFF", Action::PowerOff),
