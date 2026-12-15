@@ -1627,6 +1627,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
     let background = background::Background::new();
     let logo = load_logo();
     let placeholder = Texture2D::from_file_with_format(include_bytes!("../placeholder.png"), Some(ImageFormat::Png));
+    sharpen_icon(&placeholder);
     let mut icon_cache: HashMap<String, Texture2D> = HashMap::new();
     let mut icon_queue: Vec<(String, String)> = Vec::new();
     let mut playtime_cache: PlaytimeCache = HashMap::new();
