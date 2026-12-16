@@ -171,6 +171,12 @@ fn extended_id(extends: &str) -> Option<String> {
     (!id.is_empty()).then(|| id.to_string())
 }
 
+/// Whether `id` can be a game's Id: lower case letters, digits and `-`. The Id names the
+/// game's save data directory, so it may not be empty, nor hold `/`, `.` or anything else
+pub fn is_valid_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// `Extends` of an override for every game: a cart info file (or package) whose GamescopeOptions
 /// replace any game's, e.g. a resolution for one display. It is played with every base game, is
 /// never mounted, and its other keys are ignored; a game's own DLC without Exec overrides it
@@ -193,17 +199,17 @@ pub struct LaunchEntry {
 /// its DLC that has no Exec of its own; DLC that has one is a separate game, played with the same
 /// DLC as its base game and on top of it. DLC whose base game is not inserted is left out.
 /// Overrides for every game (`Extends=*`) are played with every base game, below its own DLC.
-/// A base game without an Id is left out, with its DLC: the Id names its save data, and
-/// `launch` refuses to start it.
+/// A base game without a valid Id (`is_valid_id`) is left out, with its DLC: the Id names its
+/// save data, and `launch` refuses to start it.
 pub fn launch_entries(carts: &[(PathBuf, CartDetails)]) -> Vec<LaunchEntry> {
     let mut entries = Vec::new();
     let overrides: Vec<PathBuf> = carts.iter()
         .filter(|(_, cart)| cart.extends.as_deref() == Some(ANY_GAME))
         .map(|(path, _)| path.clone())
         .collect();
-    for (base_path, base) in carts.iter().filter(|(_, cart)| cart.extends.is_none() && !cart.id.trim().is_empty()) {
+    for (base_path, base) in carts.iter().filter(|(_, cart)| cart.extends.is_none() && is_valid_id(&cart.id)) {
         let dlc: Vec<&(PathBuf, CartDetails)> = carts.iter()
-            .filter(|(_, cart)| cart.extends.as_deref() == Some(base.id.trim()))
+            .filter(|(_, cart)| cart.extends.as_deref() == Some(base.id.as_str()))
             .collect();
         let add_ons: Vec<PathBuf> = dlc.iter().filter(|(_, cart)| !cart.has_exec).map(|(path, _)| path.clone()).collect();
         let base_carts: Vec<PathBuf> = std::iter::once(base_path.clone()).chain(overrides.iter().cloned()).chain(add_ons).collect();
@@ -245,8 +251,8 @@ pub fn cart_details(cart: &Path) -> CartDetails {
 /// Copy cart info and icon to the cache, where the save data screen finds them by cart id
 fn cache_cart_info(cart_info: &Path, cart_path: &Path) {
     let attr = |name: &str| save::get_attribute(cart_info, name).unwrap_or_default();
-    let cart_id = attr("Id");
-    if cart_id.trim().is_empty() {
+    let cart_id = attr("Id").trim().to_string();
+    if !is_valid_id(&cart_id) {
         return;
     }
     let cart_icon = cart_path.join(attr("Icon"));
@@ -679,11 +685,12 @@ fn run_cart(carts: Vec<PathBuf>, base_dir: &Path, session: &mut Option<Session>,
             }
         }
     };
-    let cart_id = saves_with.attr("Id");
+    let cart_id = saves_with.attr("Id").trim().to_string();
     // the save data directory is named by the Id: without one, the game would write into the
-    // directory holding every game's save data
-    if cart_id.trim().is_empty() {
-        eprintln!("Not starting {}: {} has no Id, which names its save data", base.info.display(), saves_with.info.display());
+    // directory holding every game's save data, and with a path in it, anywhere
+    if !is_valid_id(&cart_id) {
+        eprintln!("Not starting {}: {} has no valid Id ({:?}), which names its save data; an Id has only lower case letters, digits and -",
+            base.info.display(), saves_with.info.display(), cart_id);
         return 1;
     }
     cache_cart_info(&saves_with.info, &saves_with.dir);
@@ -1012,11 +1019,20 @@ mod tests {
     }
 
     #[test]
+    fn accepts_only_lower_case_letters_digits_and_dashes_in_an_id() {
+        assert!(is_valid_id("9-years-of-shadows"));
+        for id in ["", " ", "game ", "Game", "windows-2.0", "../game", "a/b", "a_b", "é"] {
+            assert!(!is_valid_id(id), "{:?}", id);
+        }
+    }
+
+    #[test]
     fn leaves_out_a_game_without_an_id() {
         let carts = vec![
             (PathBuf::from("noid.kzp"), cart(" ", None, true)),
             (PathBuf::from("dlc.kzp"), cart("", Some("noid:hash"), true)),
             (PathBuf::from("game.kzp"), cart("game", Some(""), true)),
+            (PathBuf::from("upper.kzp"), cart("Game", None, true)),
         ];
         let carts: Vec<Vec<PathBuf>> = launch_entries(&carts).into_iter().map(|entry| entry.carts).collect();
         // an empty Extends is not DLC
