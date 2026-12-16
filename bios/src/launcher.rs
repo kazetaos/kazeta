@@ -193,15 +193,17 @@ pub struct LaunchEntry {
 /// its DLC that has no Exec of its own; DLC that has one is a separate game, played with the same
 /// DLC as its base game and on top of it. DLC whose base game is not inserted is left out.
 /// Overrides for every game (`Extends=*`) are played with every base game, below its own DLC.
+/// A base game without an Id is left out, with its DLC: the Id names its save data, and
+/// `launch` refuses to start it.
 pub fn launch_entries(carts: &[(PathBuf, CartDetails)]) -> Vec<LaunchEntry> {
     let mut entries = Vec::new();
     let overrides: Vec<PathBuf> = carts.iter()
         .filter(|(_, cart)| cart.extends.as_deref() == Some(ANY_GAME))
         .map(|(path, _)| path.clone())
         .collect();
-    for (base_path, base) in carts.iter().filter(|(_, cart)| cart.extends.is_none()) {
+    for (base_path, base) in carts.iter().filter(|(_, cart)| cart.extends.is_none() && !cart.id.trim().is_empty()) {
         let dlc: Vec<&(PathBuf, CartDetails)> = carts.iter()
-            .filter(|(_, cart)| !base.id.trim().is_empty() && cart.extends.as_deref() == Some(base.id.trim()))
+            .filter(|(_, cart)| cart.extends.as_deref() == Some(base.id.trim()))
             .collect();
         let add_ons: Vec<PathBuf> = dlc.iter().filter(|(_, cart)| !cart.has_exec).map(|(path, _)| path.clone()).collect();
         let base_carts: Vec<PathBuf> = std::iter::once(base_path.clone()).chain(overrides.iter().cloned()).chain(add_ons).collect();
@@ -1006,18 +1008,18 @@ mod tests {
         assert_eq!(carts, vec![
             paths(&["game.kzp", "crt.kzi", "dlc.kzp"]),
             paths(&["game.kzp", "crt.kzi", "dlc.kzp", "expansion.kzp"]),
-            paths(&["noid.kzp", "crt.kzi"]),
         ]);
     }
 
     #[test]
-    fn base_game_without_id_has_no_dlc() {
+    fn leaves_out_a_game_without_an_id() {
         let carts = vec![
-            (PathBuf::from("game.kzp"), cart("", None, true)),
-            (PathBuf::from("dlc.kzp"), cart("", Some(""), false)),
+            (PathBuf::from("noid.kzp"), cart(" ", None, true)),
+            (PathBuf::from("dlc.kzp"), cart("", Some("noid:hash"), true)),
+            (PathBuf::from("game.kzp"), cart("game", Some(""), true)),
         ];
         let carts: Vec<Vec<PathBuf>> = launch_entries(&carts).into_iter().map(|entry| entry.carts).collect();
         // an empty Extends is not DLC
-        assert_eq!(carts, vec![paths(&["game.kzp"]), paths(&["dlc.kzp"])]);
+        assert_eq!(carts, vec![paths(&["game.kzp"])]);
     }
 }
