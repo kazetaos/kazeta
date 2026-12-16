@@ -678,6 +678,12 @@ fn run_cart(carts: Vec<PathBuf>, base_dir: &Path, session: &mut Option<Session>,
         }
     };
     let cart_id = saves_with.attr("Id");
+    // the save data directory is named by the Id: without one, the game would write into the
+    // directory holding every game's save data
+    if cart_id.trim().is_empty() {
+        eprintln!("Not starting {}: {} has no Id, which names its save data", base.info.display(), saves_with.info.display());
+        return 1;
+    }
     cache_cart_info(&saves_with.info, &saves_with.dir);
 
     let lower = base.dir.clone();
