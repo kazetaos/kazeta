@@ -1054,6 +1054,7 @@ fn render_profiles(
     ctx: &DrawContext,
     profiles: &Profiles,
     selected: usize,
+    behind_dialog: bool,
     animation_state: &AnimationState,
 ) {
     draw_rectangle(0.0, 0.0, SCREEN_WIDTH as f32, SCREEN_HEIGHT as f32, UI_BG_COLOR);
@@ -1075,7 +1076,7 @@ fn render_profiles(
     let longest_name = "W".repeat(profile::MAX_NAME_LEN);
     let label_width = labels.iter().map(|label| text_width(ctx, label)).fold(text_width(ctx, &longest_name), f32::max);
     let active = profile_row(profiles.active_index());
-    draw_icon_list(ctx, &labels, label_width, selected, Some(active), PROFILE_LIST_TOP, PROFILE_VISIBLE_ROWS, draw_row_icon, animation_state, 1.0);
+    draw_icon_list(ctx, &labels, label_width, selected, Some(active), PROFILE_LIST_TOP, PROFILE_VISIBLE_ROWS, behind_dialog, draw_row_icon, animation_state, 1.0);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1482,7 +1483,8 @@ const ICON_LIST_ROW_PADDING: f32 = 10.0;
 /// most `visible` rows are shown, scrolled so the selection stays visible. The panel has room for
 /// labels `label_width` wide, and longer ones are shortened. `marked` is the row marked as the one in
 /// use, like the display mode in the display menu, if any. `draw_row_icon` draws the icon of the row
-/// at an index, `TILE_SIZE` across at a position, with an alpha.
+/// at an index, `TILE_SIZE` across at a position, with an alpha. The selection's cursor
+/// stays still when `behind_dialog`, so the dialog's own cursor movements do not make it pop too.
 fn draw_icon_list(
     ctx: &DrawContext,
     labels: &[&str],
@@ -1491,6 +1493,7 @@ fn draw_icon_list(
     marked: Option<usize>,
     top: f32,
     visible: usize,
+    behind_dialog: bool,
     draw_row_icon: impl Fn(usize, f32, f32, f32),
     animation_state: &AnimationState,
     alpha: f32,
@@ -1516,7 +1519,8 @@ fn draw_icon_list(
         let row_x = x + MENU_PANEL_PADDING;
 
         if i == selected {
-            draw_cursor(row_x, row_y, width - MENU_PANEL_PADDING * 2.0, ICON_LIST_ROW_HEIGHT, animation_state, alpha);
+            let scale = if behind_dialog { 1.0 } else { animation_state.get_cursor_scale() };
+            draw_cursor_scaled(row_x, row_y, width - MENU_PANEL_PADDING * 2.0, ICON_LIST_ROW_HEIGHT, scale, None, animation_state, alpha);
         }
 
         if marked == Some(i) {
@@ -1559,7 +1563,7 @@ fn render_cart_select(
     let draw_row_icon = |i: usize, x: f32, y: f32, alpha: f32| {
         draw_icon(cart_icons.get(&carts[i].path).unwrap_or(placeholder), x, y, TILE_SIZE, alpha);
     };
-    draw_icon_list(ctx, &labels, widest, selected_option, None, MENU_START_Y, VISIBLE_OPTIONS, draw_row_icon, animation_state, alpha);
+    draw_icon_list(ctx, &labels, widest, selected_option, None, MENU_START_Y, VISIBLE_OPTIONS, false, draw_row_icon, animation_state, alpha);
 }
 
 /// The update screen: a title and the update's name, then either the options or a progress bar.
@@ -2214,7 +2218,7 @@ async fn bios_main(ignored_cart: Option<std::path::PathBuf>) {
             Screen::Profiles => {
                 let count = profile_row_count(&profiles);
                 profile_selection = profile_selection.min(count - 1);
-                render_profiles(&ctx, &profiles, profile_selection, &animation_state);
+                render_profiles(&ctx, &profiles, profile_selection, profile_dialog.is_some(), &animation_state);
 
                 // what was chosen in the dialog, acted on once it is no longer borrowed
                 let mut dialog_choice: Option<(ProfileDialogKind, String, usize)> = None;
