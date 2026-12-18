@@ -42,9 +42,17 @@ pub fn install() -> Terminated {
 
 /// Wait for `child` to exit, passing on SIGTERM once `stop` returns true (e.g. after a
 /// termination signal) and killing it, along with every process it started, if it is still
-/// running after `kill_timeout`
+/// running after `kill_timeout`. Processes still below gamescopereaper `kill_timeout` after the
+/// game it started exited are killed too: the reaper sends SIGTERM to everything left once the
+/// game exits, or once gamescope shuts down (its window was closed), then waits for all of it.
+/// When Wine gets SIGTERM, wineserver dies of it at the same time as the processes that need it
+/// to act on theirs (usually winedevice.exe), which then wait in ntsync forever, and so do the
+/// reaper, gamescope and the bios
 pub fn wait_child(child: &mut Child, stop: &dyn Fn() -> bool, kill_timeout: Duration) -> std::io::Result<ExitStatus> {
     let mut forwarded_at: Option<Instant> = None;
+    let mut game: Option<ReapedGame> = None;
+    let mut game_exited_at: Option<Instant> = None;
+    let mut left_killed = false;
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
@@ -66,8 +74,56 @@ pub fn wait_child(child: &mut Child, stop: &dyn Fn() -> bool, kill_timeout: Dura
             }
         }
 
+        match game {
+            None => game = ReapedGame::find(child.id()),
+            Some(found) if !left_killed && !is_alive(found.pid) => {
+                let exited_at = *game_exited_at.get_or_insert_with(Instant::now);
+                if exited_at.elapsed() > kill_timeout && !descendants(found.reaper).is_empty() {
+                    eprintln!("Processes the game left behind did not exit, killing them");
+                    kill_descendants(found.reaper);
+                    left_killed = true;
+                }
+            }
+            _ => {}
+        }
+
         thread::sleep(POLL_INTERVAL);
     }
+}
+
+/// The process gamescopereaper started for the game (the runtime's run script), as opposed to the
+/// processes it leaves behind, which the reaper collects as a subreaper
+#[derive(Clone, Copy)]
+struct ReapedGame {
+    reaper: u32,
+    pid: u32,
+}
+
+impl ReapedGame {
+    /// Look for gamescopereaper at or below `pid` and the one process it starts. Found before the
+    /// game exits, as the reaper starts it right away and the launcher looks every POLL_INTERVAL
+    fn find(pid: u32) -> Option<ReapedGame> {
+        let reaper = std::iter::once(pid).chain(descendants(pid)).find(|&pid| {
+            std::fs::read_to_string(format!("/proc/{}/comm", pid)).is_ok_and(|comm| comm.trim_end() == "gamescopereaper")
+        })?;
+        let children: Vec<u32> = descendants(reaper).into_iter().filter(|&child| parent(child) == Some(reaper)).collect();
+        match children[..] {
+            [pid] => Some(ReapedGame { reaper, pid }),
+            _ => None,
+        }
+    }
+}
+
+fn is_alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{}/stat", pid))
+        .ok()
+        .and_then(|stat| parse_stat(&stat))
+        .is_some_and(|(state, _)| state != 'Z' && state != 'X')
+}
+
+fn parent(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
+    parse_stat(&stat).map(|(_, ppid)| ppid)
 }
 
 /// How many times the processes below a child are looked for and killed, for those that were
@@ -165,11 +221,23 @@ mod tests {
         wait_child(&mut child, &|| true, Duration::from_millis(200)).unwrap();
         thread::sleep(Duration::from_millis(100));
         for pid in left {
-            let alive = std::fs::read_to_string(format!("/proc/{}/stat", pid))
-                .ok()
-                .and_then(|stat| parse_stat(&stat))
-                .is_some_and(|(state, _)| state != 'Z' && state != 'X');
-            assert!(!alive, "process {} is still running", pid);
+            assert!(!is_alive(pid), "process {} is still running", pid);
         }
+    }
+
+    #[test]
+    fn kills_what_the_game_leaves_stuck_below_gamescopereaper() {
+        let Ok(mut child) = Command::new("gamescopereaper")
+            // the game exits at once, leaving behind a process that ignores SIGTERM
+            .args(["--", "sh", "-c", "setsid sh -c \"trap '' TERM; sleep 60\" & sleep 0.5"])
+            .spawn()
+        else {
+            eprintln!("gamescopereaper is not installed, skipping");
+            return;
+        };
+        let started = Instant::now();
+        let status = wait_child(&mut child, &|| false, Duration::from_millis(500));
+        assert!(status.is_ok());
+        assert!(started.elapsed() < Duration::from_secs(10), "took {:?}", started.elapsed());
     }
 }
