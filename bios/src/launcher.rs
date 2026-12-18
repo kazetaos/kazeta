@@ -717,6 +717,7 @@ fn run_cart(carts: Vec<PathBuf>, base_dir: &Path, session: &mut Option<Session>,
         let _ = fs::remove_file(&upper);
         let _ = fs::create_dir_all(&upper);
     }
+    remove_dosdevices(&upper);
 
     let runtime = find_runtime(&[game.media_path.as_path(), base.media_path.as_path()], &attr("Runtime"));
 
@@ -927,6 +928,24 @@ fn wait_game(game: &Game, child: io::Result<std::process::Child>, stop: &dyn Fn(
     }
 }
 
+/// Remove the Wine prefix's dosdevices from save data. Wine adds ports and host drives to it at
+/// every start, so a runtime whose prefix has a dosdevices directory leaves a copy of it in the
+/// save, without the C: and Z: of the runtime's own copy. That copy then hides whatever another
+/// runtime's prefix has there (windows-3.0's link to the dosdevices its launcher fills), and Wine
+/// runs with no C: drive. It holds nothing of the game's, and save copies already leave it out
+fn remove_dosdevices(upper: &Path) {
+    let path = upper.join(".kazeta/var/prefix/dosdevices");
+    let result = match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path),
+        // a link, or the whiteout of a deleted one
+        Ok(_) => fs::remove_file(&path),
+        Err(_) => return,
+    };
+    if let Err(e) = result {
+        eprintln!("Failed to remove {} from the save data: {}", path.display(), e);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1037,5 +1056,23 @@ mod tests {
         let carts: Vec<Vec<PathBuf>> = launch_entries(&carts).into_iter().map(|entry| entry.carts).collect();
         // an empty Extends is not DLC
         assert_eq!(carts, vec![paths(&["game.kzp"])]);
+    }
+
+    #[test]
+    fn removes_dosdevices_from_the_save_data() {
+        let dir = std::env::temp_dir().join(format!("kazeta-test-dosdevices-{}", std::process::id()));
+        let prefix = dir.join(".kazeta/var/prefix");
+        fs::create_dir_all(prefix.join("dosdevices")).unwrap();
+        std::os::unix::fs::symlink("/run/media", prefix.join("dosdevices/v:")).unwrap();
+        fs::write(prefix.join("user.reg"), "").unwrap();
+        remove_dosdevices(&dir);
+        assert!(fs::symlink_metadata(prefix.join("dosdevices")).is_err());
+        assert!(prefix.join("user.reg").exists());
+        std::os::unix::fs::symlink("/tmp/kazeta-dosdevices", prefix.join("dosdevices")).unwrap();
+        remove_dosdevices(&dir);
+        assert!(fs::symlink_metadata(prefix.join("dosdevices")).is_err());
+        // nothing to remove
+        remove_dosdevices(&dir);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
