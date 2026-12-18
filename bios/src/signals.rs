@@ -47,7 +47,7 @@ pub fn install() -> Terminated {
 /// game exits, or once gamescope shuts down (its window was closed), then waits for all of it.
 /// When Wine gets SIGTERM, wineserver dies of it at the same time as the processes that need it
 /// to act on theirs (usually winedevice.exe), which then wait in ntsync forever, and so do the
-/// reaper, gamescope and the bios
+/// reaper, gamescope and the bios. Those are killed as soon as wineserver is gone
 pub fn wait_child(child: &mut Child, stop: &dyn Fn() -> bool, kill_timeout: Duration) -> std::io::Result<ExitStatus> {
     let mut forwarded_at: Option<Instant> = None;
     let mut game: Option<ReapedGame> = None;
@@ -78,8 +78,14 @@ pub fn wait_child(child: &mut Child, stop: &dyn Fn() -> bool, kill_timeout: Dura
             None => game = ReapedGame::find(child.id()),
             Some(found) if !left_killed && !is_alive(found.pid) => {
                 let exited_at = *game_exited_at.get_or_insert_with(Instant::now);
-                if exited_at.elapsed() > kill_timeout && !descendants(found.reaper).is_empty() {
-                    eprintln!("Processes the game left behind did not exit, killing them");
+                let left = descendants(found.reaper);
+                let stuck_wine = is_stuck_wine(&left);
+                if !left.is_empty() && (stuck_wine || exited_at.elapsed() > kill_timeout) {
+                    if stuck_wine {
+                        eprintln!("Wine processes the game left behind cannot exit without wineserver, killing them");
+                    } else {
+                        eprintln!("Processes the game left behind did not exit, killing them");
+                    }
                     kill_descendants(found.reaper);
                     left_killed = true;
                 }
@@ -112,6 +118,23 @@ impl ReapedGame {
             _ => None,
         }
     }
+}
+
+/// Whether `pids` are all Wine processes, with no wineserver among them: those act on signals
+/// through wineserver, so once it is gone they never exit (they wait in ntsync)
+fn is_stuck_wine(pids: &[u32]) -> bool {
+    let comm = |pid: u32| std::fs::read_to_string(format!("/proc/{}/comm", pid)).map(|comm| comm.trim_end().to_string());
+    // Wine sets a process's command line to its Windows path, e.g. C:\windows\system32\winedevice.exe
+    let is_wine = |pid: u32| {
+        std::fs::read(format!("/proc/{}/cmdline", pid)).is_ok_and(|cmdline| is_windows_path(&cmdline))
+    };
+    !pids.is_empty()
+        && pids.iter().all(|&pid| comm(pid).is_ok_and(|comm| comm != "wineserver") && is_wine(pid))
+}
+
+/// Whether `arg` starts with a drive letter, a colon and a backslash
+fn is_windows_path(arg: &[u8]) -> bool {
+    matches!(arg, [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())
 }
 
 fn is_alive(pid: u32) -> bool {
@@ -223,6 +246,32 @@ mod tests {
         for pid in left {
             assert!(!is_alive(pid), "process {} is still running", pid);
         }
+    }
+
+    #[test]
+    fn kills_wine_processes_left_without_wineserver_at_once() {
+        let Ok(mut child) = Command::new("gamescopereaper")
+            // a Wine process that ignores SIGTERM (Wine names it after its Windows path)
+            .args(["--", "bash", "-c", "setsid bash -c \"trap '' TERM; exec -a 'C:\\\\windows\\\\system32\\\\winedevice.exe' sleep 60\" & sleep 0.5"])
+            .spawn()
+        else {
+            eprintln!("gamescopereaper is not installed, skipping");
+            return;
+        };
+        let started = Instant::now();
+        // much longer than the test's run, so only the Wine check can end it in time
+        assert!(wait_child(&mut child, &|| false, Duration::from_secs(60)).is_ok());
+        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn recognizes_windows_paths() {
+        assert!(is_windows_path(b"C:\\windows\\system32\\winedevice.exe\0"));
+        assert!(is_windows_path(b"z:\\game.exe"));
+        assert!(!is_windows_path(b"/usr/bin/wine\0"));
+        assert!(!is_windows_path(b"./.kazeta/share/run"));
+        assert!(!is_windows_path(b"C:"));
+        assert!(!is_windows_path(b""));
     }
 
     #[test]
