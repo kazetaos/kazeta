@@ -14,7 +14,8 @@ use crate::save;
 
 const UPDATE_PREFIX: &str = "kazeta-";
 const UPDATE_SUFFIX: &str = ".img.tar.xz";
-const DEPLOYMENTS_DIR: &str = "/frzr_root/deployments";
+/// the running deployment's name is on its first line
+const BUILD_INFO: &str = "/build_info";
 /// the deploy tool required for os updates
 const FRZR_DEPLOY: &str = "/usr/bin/frzr-deploy";
 
@@ -48,12 +49,19 @@ fn can_update() -> bool {
     Path::new(FRZR_DEPLOY).is_file()
 }
 
-/// Find the update files at the top level of the inserted drives that are not installed yet
+/// Name of the running deployment
+fn running_deployment() -> Option<String> {
+    let build_info = fs::read_to_string(BUILD_INFO).ok()?;
+    build_info.lines().next().map(|name| name.trim().to_string())
+}
+
+/// Find the update files at the top level of the inserted drives that are not the running system
 /// and were not declined, highest name first. None are found when the system cannot be updated
 pub fn find_updates() -> Vec<PathBuf> {
     if !can_update() {
         return Vec::new();
     }
+    let running = running_deployment();
     let base_ext = PathBuf::from(save::get_external_media_dir());
     let mut updates: Vec<PathBuf> = fs::read_dir(&base_ext)
         .into_iter()
@@ -64,8 +72,9 @@ pub fn find_updates() -> Vec<PathBuf> {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| is_update_file(path))
-        // already running or waiting for the next boot
-        .filter(|path| !Path::new(DEPLOYMENTS_DIR).join(deployment_name(path)).exists())
+        // other deployments are not checked for, as a failed update leaves a partial one behind;
+        // frzr-deploy deletes it when the update is installed again
+        .filter(|path| running.as_deref() != Some(deployment_name(path).as_str()))
         .collect();
 
     let declined_file = declined_file();
