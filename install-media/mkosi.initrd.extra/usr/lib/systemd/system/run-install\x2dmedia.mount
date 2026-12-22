@@ -1,0 +1,11 @@
+# The install medium, by the label the iso task gives it (see ../Taskfile.yml). /run moves along to the
+# installer OS, so the medium stays mounted here for the installer.
+[Unit]
+Description=Install medium
+DefaultDependencies=no
+
+[Mount]
+What=/dev/disk/by-label/KAZETA_INSTALLER
+Where=/run/install-media
+Type=iso9660
+Options=ro

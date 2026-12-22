@@ -1,5 +1,6 @@
 // What the installer does to the machine: finding disks and the system image, installing with frzr,
-// and powering off or rebooting. A dry run only pretends to, with made up disks, so the whole flow can
+// and powering off or rebooting. The installer runs from the install medium, so once that is unplugged
+// only what is already in memory can be counted on: see `reboot_when_unplugged`. A dry run only pretends to, with made up disks, so the whole flow can
 // be tried safely on any computer.
 
 use std::fs::{self, File, OpenOptions};
@@ -17,6 +18,12 @@ pub const MIN_DISK_SIZE_GB: u64 = 28;
 const USERNAME: &str = "gamer";
 /// Where frzr-bootstrap mounts the new installation
 const MOUNT_PATH: &str = "/tmp/frzr_root";
+/// Where the initrd mounts the install medium
+const MEDIA_PATH: &str = "/run/install-media";
+/// The option that makes this program the process that reboots when the install medium is unplugged
+pub const REBOOT_WHEN_UNPLUGGED: &str = "--reboot-when-unplugged";
+/// What that process prints once it no longer needs the install medium
+const READY: &str = "ready";
 /// Where the installed system looks for updates
 const UPDATE_SOURCE: &str = "kazetaos/kazeta";
 /// The EFI system partition holds a kernel and initramfs for each of up to two deployments
@@ -53,7 +60,8 @@ pub enum InstallStatus {
     Preparing,
     /// percent of the system image installed
     Installing(u8),
-    Done,
+    /// `unplug_reboots` when unplugging the install medium now reboots
+    Done { unplug_reboots: bool },
     BootstrapFailed,
     InstallFailed,
 }
@@ -415,7 +423,110 @@ fn install(disk: &Disk, image: &Path, repair: bool, log_path: &Path, set: &dyn F
         log_line(&mut log, &format!("Failed to write {}: {}", source.display(), e));
     }
 
-    if deployed { InstallStatus::Done } else { InstallStatus::InstallFailed }
+    if !deployed {
+        return InstallStatus::InstallFailed;
+    }
+    // unplugging the medium reboots without shutting down, so everything has to be on the disk first
+    let unplug_reboots = finish_disk(&mut log) && start_unplug_watcher(&mut log);
+    InstallStatus::Done { unplug_reboots }
+}
+
+/// Write out and unmount the new installation. Whether it is safe to reboot without shutting down.
+fn finish_disk(log: &mut Option<File>) -> bool {
+    log_line(log, &format!("+ umount --recursive {}", MOUNT_PATH));
+    let unmounted = Command::new("umount")
+        .args(["--recursive", MOUNT_PATH])
+        .stdin(Stdio::null())
+        .stdout(log_stdio(log))
+        .stderr(log_stdio(log))
+        .status();
+    match unmounted {
+        Ok(status) if status.success() => true,
+        Ok(status) => {
+            log_line(log, &format!("umount failed: {}", status));
+            false
+        }
+        Err(e) => {
+            log_line(log, &format!("Failed to run umount: {}", e));
+            false
+        }
+    }
+}
+
+/// Start the process that reboots when the install medium is unplugged, and wait until it no longer
+/// needs the medium itself. Whether it is running.
+fn start_unplug_watcher(log: &mut Option<File>) -> bool {
+    let Some(device) = media_device() else {
+        log_line(log, "The install medium is a CD, or its device was not found; disconnecting it will not reboot");
+        return false;
+    };
+    log_line(log, &format!("+ kazeta-installer {} {}", REBOOT_WHEN_UNPLUGGED, device));
+    let started = std::env::current_exe().and_then(|program| {
+        Command::new(program)
+            .args([REBOOT_WHEN_UNPLUGGED, &device])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(log_stdio(log))
+            .spawn()
+    });
+    let mut child = match started {
+        Ok(child) => child,
+        Err(e) => {
+            log_line(log, &format!("Failed to start it: {}", e));
+            return false;
+        }
+    };
+    let mut line = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        // ends without a line when the process fails
+        let _ = BufReader::new(stdout).read_line(&mut line);
+    }
+    line.trim() == READY
+}
+
+/// The device the install medium is mounted from, without /dev, like sdb or sdb1
+fn media_device() -> Option<String> {
+    let output = Command::new("findmnt").args(["-n", "--first-only", "-o", "SOURCE", MEDIA_PATH]).output().ok()?;
+    let source = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let name = fs::canonicalize(source).ok()?.file_name()?.to_str()?.to_string();
+    (goes_when_unplugged(&name) && device_path(&name).exists()).then_some(name)
+}
+
+/// Whether a block device goes away with the install medium. A CD's drive stays when the disc is taken
+/// out, and systemd reads the medium on it through a loop device, which stays as well.
+fn goes_when_unplugged(name: &str) -> bool {
+    !name.starts_with("sr") && !name.starts_with("loop")
+}
+
+/// Where the kernel lists a block device for as long as it is connected
+fn device_path(name: &str) -> PathBuf {
+    Path::new("/sys/class/block").join(name)
+}
+
+/// Reboot as soon as the block device `device` is gone; only returns if it cannot.
+///
+/// This runs as a process of its own, because it has to work without the install medium that every
+/// program is on, this one included. All of this process is locked in memory, which takes little as
+/// it never loads the graphics libraries the installer does. It does not depend on the installer or
+/// gamescope still running, and asks the kernel itself to reboot, as systemctl would have to be read
+/// from the medium. The new installation is unmounted by now, so there is nothing to shut down.
+pub fn reboot_when_unplugged(device: &str) -> io::Error {
+    let path = device_path(device);
+    // everything mapped now is read into memory, and stays there
+    if unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) } != 0 {
+        return io::Error::last_os_error();
+    }
+    // the medium has to be there to be unplugged
+    if let Err(e) = fs::metadata(&path) {
+        return e;
+    }
+    println!("{}", READY);
+    // sysfs is the kernel's own, not on the medium. Only its being gone counts, not another error.
+    while !matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    unsafe { libc::reboot(libc::RB_AUTOBOOT) };
+    io::Error::last_os_error()
 }
 
 /// Run frzr-deploy, which reports progress with --install-progress as whole percentages on stderr,
@@ -505,7 +616,7 @@ fn pretend_install(dry_run: &DryRun, disk: &Disk, repair: bool, log_path: &Path,
     }
     write("deployment complete; restart to boot into kazeta-2026-0");
     thread::sleep(Duration::from_millis(500));
-    InstallStatus::Done
+    InstallStatus::Done { unplug_reboots: true }
 }
 
 #[cfg(test)]
@@ -548,6 +659,14 @@ mod tests {
         let disk = |gb: u64| Disk { name: "sda".into(), description: String::new(), size: gb * 1024 * 1024 * 1024, external: false, installed: false };
         assert!(disk(27).too_small());
         assert!(!disk(28).too_small());
+    }
+
+    #[test]
+    fn a_cd_does_not_reboot_when_unplugged() {
+        assert!(goes_when_unplugged("sdb"));
+        assert!(goes_when_unplugged("sdb1"));
+        assert!(!goes_when_unplugged("sr0"));
+        assert!(!goes_when_unplugged("loop0p1"));
     }
 
     #[test]

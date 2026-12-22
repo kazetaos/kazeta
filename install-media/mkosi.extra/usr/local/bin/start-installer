@@ -1,20 +1,7 @@
 #!/bin/bash
-# Finds the install medium, mounts it, and runs the kazeta-installer app from it in gamescope.
-LABEL=KAZETA_INSTALLER
+# Runs the kazeta-installer app in gamescope, from the install medium, which the initrd has mounted.
 MEDIA=/run/install-media
 LOG=/tmp/kazeta-installer.log
-
-mkdir -p "$MEDIA"
-for _ in $(seq 60); do
-    [ -e "/dev/disk/by-label/$LABEL" ] && break
-    sleep 1
-done
-
-# when started again, after the installer exited, the medium is still mounted
-if ! mountpoint -q "$MEDIA" && ! mount -o ro "/dev/disk/by-label/$LABEL" "$MEDIA"; then
-    echo "Could not find the install medium (label $LABEL)."
-    exec bash -l
-fi
 
 cd "$MEDIA"
 

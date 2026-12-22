@@ -1,0 +1,13 @@
+# The installer OS, a file on the install medium. systemd.volatile=overlay on the kernel command line
+# then keeps changes to it in memory.
+[Unit]
+Description=Installer OS
+DefaultDependencies=no
+RequiresMountsFor=/run/install-media
+Before=initrd-root-fs.target
+
+[Mount]
+What=/run/install-media/installer.erofs
+Where=/sysroot
+Type=erofs
+Options=ro

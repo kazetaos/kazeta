@@ -79,6 +79,12 @@ fn parse_args() -> Result<Args, String> {
                 }
                 process::exit(0);
             }
+            // not in the usage: the installer starts itself with this, see System::install
+            system::REBOOT_WHEN_UNPLUGGED => {
+                let device = iter.next().ok_or("--reboot-when-unplugged needs a device")?;
+                eprintln!("Cannot reboot when {} is unplugged: {}", device, system::reboot_when_unplugged(&device));
+                process::exit(1);
+            }
             "-h" | "--help" => {
                 print!("{}", USAGE);
                 process::exit(0);
@@ -160,7 +166,9 @@ enum Step {
     RepairOrClean,
     Installing,
     BootstrapFailed,
-    Finished { success: bool },
+    /// installed; `unplug_reboots` when unplugging the install medium reboots
+    Finished { unplug_reboots: bool },
+    InstallFailed,
     /// the install log, viewed from a screen saying something went wrong
     Log,
     /// waiting for the system to go down; `reboot` when restarting
@@ -388,8 +396,8 @@ impl Installer {
         }
         let status = self.install_status();
         match status {
-            Some(InstallStatus::Done) => self.go(Step::Finished { success: true }),
-            Some(InstallStatus::InstallFailed) => self.go(Step::Finished { success: false }),
+            Some(InstallStatus::Done { unplug_reboots }) => self.go(Step::Finished { unplug_reboots }),
+            Some(InstallStatus::InstallFailed) => self.go(Step::InstallFailed),
             Some(InstallStatus::BootstrapFailed) => self.go(Step::BootstrapFailed),
             _ => {}
         }
@@ -503,11 +511,16 @@ impl Installer {
                 ("VIEW INSTALL LOG", Action::ViewLog),
                 ("POWER OFF", Action::PowerOff),
             ]),
-            // the installer runs from memory, so the install media can go before rebooting into Kazeta
-            Step::Finished { success: true } => Screen::new("INSTALLATION COMPLETE", vec![
-                Line::text("Disconnect the install media before rebooting."),
+            // The installer runs from the install media, so nothing can be chosen once that is gone:
+            // disconnecting it is what reboots. The option is for media that cannot be disconnected.
+            Step::Finished { unplug_reboots } => Screen::new("INSTALLATION COMPLETE", vec![
+                Line::text(if unplug_reboots {
+                    "Disconnect the install media to reboot."
+                } else {
+                    "Reboot, then disconnect the install media once the screen goes dark."
+                }),
             ]).options(&[("REBOOT", Action::Reboot)]),
-            Step::Finished { success: false } => Screen::new("INSTALLATION FAILED", Vec::new()).options(&[
+            Step::InstallFailed => Screen::new("INSTALLATION FAILED", Vec::new()).options(&[
                 ("VIEW INSTALL LOG", Action::ViewLog),
                 ("POWER OFF", Action::PowerOff),
             ]),

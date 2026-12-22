@@ -8,3 +8,4 @@ edition = "2021"
 kazeta-ui = { path = "../ui" }
 macroquad = { version = "0.4.7", default-features = false }
 gilrs = "0.10.6"
+libc = "0.2"

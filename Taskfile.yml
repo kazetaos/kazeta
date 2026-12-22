@@ -49,7 +49,7 @@ tasks:
     requires:
       vars: [IMAGE]
     vars:
-      # the label start-installer finds the medium by
+      # the label the initrd finds the medium by, see KernelCommandLine in mkosi.conf
       LABEL: KAZETA_INSTALLER
       OUT: mkosi.output
     cmds:
@@ -74,8 +74,10 @@ tasks:
         mmd -i "$work/efiboot.img" ::/EFI ::/EFI/BOOT
         mcopy -i "$work/efiboot.img" "$uki" ::/EFI/BOOT/BOOTX64.EFI
 
-        # the system image sits next to the UKI, on the ISO9660 filesystem
+        # the installer OS and the system image sit next to the UKI, on the ISO9660 filesystem
         mkdir "$work/iso"
+        ln {{.OUT}}/kazeta-installer.root-x86-64.raw "$work/iso/installer.erofs" 2> /dev/null ||
+            cp {{.OUT}}/kazeta-installer.root-x86-64.raw "$work/iso/installer.erofs"
         ln "$image" "$work/iso/" 2> /dev/null || cp "$image" "$work/iso/"
 
         xorriso -as mkisofs \
