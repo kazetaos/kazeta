@@ -12,6 +12,12 @@ export BUG_REPORT_URL="https://github.com/kazetaos/kazeta/issues"
 
 export KERNEL_PACKAGE="linux"
 
+# The linux-firmware packages are listed one by one to leave out:
+# - atheros and mediatek: WiFi and Bluetooth, which Kazeta does not support
+# - nvidia: only for nouveau, which nvidia-utils blacklists; nvidia-utils has the
+#   NVIDIA driver's own firmware. Deleting it below instead would leave it in the
+#   initramfs, which is built when the packages are installed.
+# python is for the runtimes: they start games with umu-run, which needs it.
 export PACKAGES="\
 	fuse2 \
 	fuse3 \
@@ -25,7 +31,15 @@ export PACKAGES="\
 	lib32-pipewire \
 	lib32-vulkan-intel \
 	lib32-vulkan-radeon \
-	linux-firmware \
+	linux-firmware-amd \
+	linux-firmware-amdgpu \
+	linux-firmware-broadcom \
+	linux-firmware-cirrus \
+	linux-firmware-intel \
+	linux-firmware-other \
+	linux-firmware-radeon \
+	linux-firmware-realtek \
+	linux-firmware-ti \
 	lsb-release \
 	nvidia-open \
 	nvidia-utils \
@@ -34,6 +48,7 @@ export PACKAGES="\
 	pipewire-alsa \
 	plymouth \
 	pv \
+	python \
 	rtkit \
 	sudo \
 	vim \
@@ -58,12 +73,34 @@ export SERVICES="\
 	systemd-resolved \
 "
 
+# The firmware is for WiFi and Bluetooth, from packages that also have firmware for
+# graphics, audio or Ethernet. Keep /usr/share/i18n, the Steam runtime uses it.
 export FILES_TO_DELETE="\
 	/boot/initramfs-linux-fallback.img \
+	/usr/include \
+	/usr/lib/*.a \
+	/usr/lib32/*.a \
+	/usr/lib/python3*/config-*/*.a \
+	/usr/lib/firmware/aic \
+	/usr/lib/firmware/brcm \
+	/usr/lib/firmware/cypress \
+	/usr/lib/firmware/intel/ibt-* \
+	/usr/lib/firmware/intel/iwlwifi \
+	/usr/lib/firmware/iwlwifi-* \
+	/usr/lib/firmware/morsemicro \
+	/usr/lib/firmware/rsi \
+	/usr/lib/firmware/rtl_bt \
+	/usr/lib/firmware/rtlwifi \
+	/usr/lib/firmware/rtw88 \
+	/usr/lib/firmware/rtw89 \
+	/usr/lib/firmware/ti-connectivity \
+	/usr/lib/firmware/wfx \
 	/usr/share/SFML \
 	/usr/share/doc \
+	/usr/share/gir-1.0 \
 	/usr/share/gtk-doc \
 	/usr/share/help \
+	/usr/share/info \
 	/usr/share/man \
 "
 

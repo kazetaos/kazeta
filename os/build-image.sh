@@ -106,7 +106,7 @@ if [ "$KERNEL_PACKAGE_ORIGIN" == "local" ] ; then
 	pacman --noconfirm -U --overwrite '*' \
 	/own_pkgs/${KERNEL_PACKAGE}-*.pkg.tar.zst 
 else
-	pacman --noconfirm -S "${KERNEL_PACKAGE}" "${KERNEL_PACKAGE}-headers"
+	pacman --noconfirm -S "${KERNEL_PACKAGE}"
 fi
 
 # install own override packages
