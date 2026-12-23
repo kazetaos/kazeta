@@ -223,6 +223,9 @@ rm -rf \
 
 rm -rf ${FILES_TO_DELETE}
 
+# take the deleted libraries out of the linker cache
+ldconfig
+
 # create necessary directories
 mkdir -p /var
 mkdir -p /var/kazeta

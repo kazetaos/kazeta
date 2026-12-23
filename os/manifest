@@ -75,6 +75,9 @@ export SERVICES="\
 
 # The firmware is for WiFi and Bluetooth, from packages that also have firmware for
 # graphics, audio or Ethernet. Keep /usr/share/i18n, the Steam runtime uses it.
+# From the NVIDIA driver: OptiX, for renderers, and the compilers CUDA loads for NVVM
+# and Tile IR. Keep libcuda and libnvidia-ptxjitcompiler for games that use CUDA, like
+# for PhysX, and libnvidia-gpucomp and libnvidia-rtcore for graphics.
 export FILES_TO_DELETE="\
 	/boot/initramfs-linux-fallback.img \
 	/usr/include \
@@ -95,6 +98,11 @@ export FILES_TO_DELETE="\
 	/usr/lib/firmware/rtw89 \
 	/usr/lib/firmware/ti-connectivity \
 	/usr/lib/firmware/wfx \
+	/usr/lib/libnvidia-nvvm*.so* \
+	/usr/lib/libnvidia-tileiras.so* \
+	/usr/lib/libnvoptix.so* \
+	/usr/lib32/libnvidia-nvvm*.so* \
+	/usr/lib32/libnvidia-tileiras.so* \
 	/usr/share/SFML \
 	/usr/share/doc \
 	/usr/share/gir-1.0 \
@@ -102,6 +110,7 @@ export FILES_TO_DELETE="\
 	/usr/share/help \
 	/usr/share/info \
 	/usr/share/man \
+	/usr/share/nvidia/nvoptix.bin \
 "
 
 postinstallhook() {
