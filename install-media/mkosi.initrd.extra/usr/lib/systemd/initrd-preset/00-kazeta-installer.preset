@@ -1,0 +1,6 @@
+# Nothing here uses the network, and systemd-networkd is not even in the initrd (see
+# mkosi.initrd.conf). Their sockets are only enabled along with these.
+disable systemd-networkd.service
+disable systemd-networkd-wait-online.service
+disable systemd-network-generator.service
+disable systemd-resolved.service
