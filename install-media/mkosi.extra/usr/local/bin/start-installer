@@ -25,7 +25,7 @@ done
 for _ in $(seq 10); do
     # scaled with the pixel filter, like the bios, so its pixel art stays sharp
     gamescope -F pixel -- kazeta-installer > /tmp/gamescope.log 2>&1
-    grep -q "failed to create backend" /tmp/gamescope.log || break
+    grep -qi "failed to create backend" /tmp/gamescope.log || break
     sleep 1
 done
 
