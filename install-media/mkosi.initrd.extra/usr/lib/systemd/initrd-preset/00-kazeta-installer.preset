@@ -1,6 +1,9 @@
 # Nothing here uses the network, and systemd-networkd is not even in the initrd (see
 # mkosi.initrd.conf). Their sockets are only enabled along with these.
+# This is also linked in system-preset, which is what older versions of systemctl, like the one in
+# Debian Trixie that the release is built with, apply to an initrd.
 disable systemd-networkd.service
 disable systemd-networkd-wait-online.service
 disable systemd-network-generator.service
 disable systemd-resolved.service
+disable systemd-timesyncd.service
