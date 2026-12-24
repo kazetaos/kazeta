@@ -15,6 +15,14 @@ for i in $(seq 1 20); do
 	sleep 0.1
 done
 
+# wait for the GPU: its driver may still be loading (NVIDIA's is not in the initramfs), and kazeta
+# exits when gamescope finds no GPU, which would power off below
+udevadm settle --timeout=15 > /dev/null 2>&1
+for i in $(seq 1 100); do
+	compgen -G "/dev/dri/renderD*" > /dev/null && break
+	sleep 0.1
+done
+
 # remember audio settings
 mkdir -p "$data_dir/state/wireplumber"
 
